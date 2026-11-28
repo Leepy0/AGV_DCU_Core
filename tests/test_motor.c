@@ -1202,10 +1202,10 @@ int main(void)
         printf("  여유 확보 전압 칸 떨림 23.0·23.1 V: 기준 %d, 10 s 뒤 바뀐 틱 %d\n", v0, moves);
         assert((moves == 0) && (v0 < 2822));
     }
-    {   /* 7 하한: 전압 12.0 V(예측 1484)면 상한이 하한 max(SPN, 지령/2) = 1300 에 멈추고 차는 계속 간다 */
+    {   /* 7 하한: 저장 1600 rpm·24.2 V, 지금 22.0 V(예측 1454)면 상한이 하한 max(SPN, 지령/2) = 1300 에 멈추고 차는 계속 간다 */
         hm_setup(0, 2600, 2600, 0);
-        motor_hr_base(2993, 242);
-        (void)param_set_ram(P_BAT_DV, 120);
+        motor_hr_base(1600, 242);
+        (void)param_set_ram(P_BAT_DV, 220);
         s_hm.vmax = 1000.0f;
         for (int t = 0; t < 1000; t++) { hm_tick(100); }
         printf("  여유 확보 하한: 기준 %d rpm(예측 %d), 바퀴 %.0f\n", D.vin_out, motor_hr.avail, s_hm.x[0]);
@@ -1239,6 +1239,43 @@ int main(void)
         }
         printf("  여유 확보 조향 봉우리: 곡선 중 %d, 곡선 뒤 14 s %d\n", in, D.vin_out);
         assert((in == 2720 - 640) && (D.vin_out <= 2720 - 340) && (D.vin_out >= 2720 - 340 - 30));   /* 올림 문턱 30 안 */
+    }
+    {   /* 10 전압 측정 이상: 주행 중 전압이 1 s·3 s 동안 0 으로 읽혀도 기준 속도가 그대로다(24.2 V 는 묶지 않음 2600, 22.0 V 는 상한 2380).
+         * 서 있을 때(flag_run 0) 0 으로 읽혀도 거른 전압이 그대로다 */
+        static const int16_t bv[2] = { 242, 220 }, want[2] = { 2600, 2720 - 340 };
+        for (int k = 0; k < 2; k++) {
+            int moved = 0;
+            int32_t vf;
+            hm_setup(0, 2600, 2600, 0);
+            motor_hr_base(2993, 242);
+            s_hm.vmax = 2993.0f * (float)bv[k] / 242.0f;
+            for (int t = 0; t < 1200; t++) {
+                assert(param_set_ram(P_BAT_DV, (int16_t)((((t >= 500) && (t < 600)) || (t >= 900)) ? 0 : bv[k])) == 0);   /* 0 을 1 s, 다시 3 s */
+                hm_tick(100);
+                if ((t >= 450) && (D.vin_out != want[k])) { moved++; }
+            }
+            vf = motor_hr.vf;
+            D.flag_run = 0;
+            motor_feedback_update();
+            printf("  여유 확보 전압 0 읽힘 %.1f V: 1 s·3 s 동안 기준 %d, 바뀐 틱 %d\n", (float)bv[k] * 0.1f, D.vin_out, moved);
+            assert((moved == 0) && (D.vin_out == want[k]) && (motor_hr.vf == vf) && (vf == (int32_t)bv[k] * 256L));
+        }
+    }
+    {   /* 11 하한이 오름: 저장 1500 rpm·24.2 V(상한 1500 − 340 = 1160 < 지령 1575), 지령 1575 → 2835 면
+         * 상한이 하한 2835 / 2 = 1417 로 바로 오르고(올림 이력 없이) 그 아래로 가지 않는다 */
+        int16_t lo = 32767;
+        hm_setup(0, 1575, 1575, 0);
+        motor_hr_base(1500, 242);
+        (void)param_set_ram(P_BAT_DV, 242);
+        for (int t = 0; t < 500; t++) { hm_tick(100); }
+        assert(motor_hr_cmd() == 1500 - 340);
+        D.speed_cmd = 2835;
+        for (int t = 0; t < 1000; t++) {
+            hm_tick(100);
+            if (motor_hr_cmd() < lo) { lo = motor_hr_cmd(); }
+        }
+        printf("  여유 확보 하한 오름: 지령 1575 → 2835, 상한 최저 %d, 끝 기준 %d\n", lo, D.vin_out);
+        assert((lo == 2835 / 2) && (D.vin_out == 2835 / 2));
     }
     motor_hr_off = 0;
 #endif

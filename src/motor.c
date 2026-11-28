@@ -123,10 +123,12 @@ void motor_hr_base(int16_t top_rpm, int16_t bat_dv)
 }
 
 /* 매 틱(motor_feedback_update). 전압 dV × 256. 주행 중(flag_run)은 1/256 = 2.56 s 로 거르고(부하 처짐·잡음),
- * 주행 밖(서 있음)은 그대로 따른다: 부팅 직후·충전·교체 뒤 출발 첫 틱에 상한이 바로 맞는다 */
+ * 주행 밖(서 있음)은 그대로 따른다: 부팅 직후·충전·교체 뒤 출발 첫 틱에 상한이 바로 맞는다.
+ * 20.0 V(HR_BAT_LO) 아래로 읽힌 틱은 측정 이상으로 보고 거르지도 따르지도 않는다(vf 그대로, 처음부터면 기능 없음) */
 static void hr_volt(void)
 {
     int32_t v = (int32_t)param_get(P_BAT_DV) * 256L;
+    if (v < (int32_t)HR_BAT_LO * 256L) { return; }
     motor_hr.vf = ((motor_hr.vf > 0) && D.flag_run) ? (motor_hr.vf + ((v - motor_hr.vf) >> 8)) : v;
 }
 
@@ -156,10 +158,12 @@ static void hr_tick(void)
     }
     x = ((int32_t)h->top * h->vf) / ((int32_t)h->vbase * 256L);
     h->avail = (int16_t)((x > 0x7FFE) ? 0x7FFE : x);
-    m = (int32_t)HR_UNITS * (int32_t)D.p_kp * 250L / ((gd > 0) ? gd : 250) + h->pk;   /* 조향 P = K_P × 편차 × 250 / GD(steer.c STEER_GUIDE_REF_MM) */
+    x = h->avail;                       /* 자른 값으로 잇는다: 아래 cap++ 이 int16 을 넘지 않는다 */
+    m =(int32_t)HR_UNITS * (int32_t)D.p_kp * 250L / ((gd > 0) ? gd : 250) + h->pk;   /* 조향 P = K_P × 편차 × 250 / GD(steer.c STEER_GUIDE_REF_MM) */
     x -= (m > HR_MIN) ? m : HR_MIN;
     if (x < fl) { x = fl; }
-    if (x < (int32_t)h->cap - HR_DHYS)      { h->cap = (int16_t)x; }   /* 내림은 바로(램프가 S커브·DCC 로 따라간다) */
+    if (h->cap < fl) { h->cap = fl; }   /* 하한은 올림 이력을 타지 않는다: 지령이 올라 하한이 오르면 바로 하한으로 */
+    if (x < (int32_t)h->cap - HR_DHYS)     { h->cap = (int16_t)x; }   /* 내림은 바로(램프가 S커브·DCC 로 따라간다) */
     else if (x > (int32_t)h->cap + HR_HYS)  { h->cap++; }              /* 올림은 틱당 1 rpm */
 }
 #endif
