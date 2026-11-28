@@ -95,6 +95,70 @@ static void sat_run(int kind, int *stuck, int *rel, float *vmin)
     }
 }
 
+#if AGV_DEV_TESTS
+/* 조향 여유 확보(motor.h motor_hr, 개발 이미지만) 모의. 주행 단계(motor_drive_step)·S커브·속도 PI 는 실제 코드, 조향은 열린 고리(add_speed_l = +add, _r = -add).
+ * 바퀴 kind 0 = 지령 1차 지연 tau + 최고 rpm vmax(전압 상한: 그 위로 못 간다, 토크 지령은 안 본다),
+ *      kind 1 = 모형 (가)(0.64 × g rpm/DAC, tau, 순수 지연 6.2 ms. 최고 = 0.64 × g × 4000). 1 ms 칸, 펄스마다 rpm 잡음 ±noise(고른 분포).
+ * slew 0 아니면 kind 0 바퀴 가속 한계 rpm/s(무거운 짐·전류 한계) */
+static struct { int kind; float x[2], tq[2], acc[2], tau, g, vmax, noise, slew; uint32_t rnd, hash; int sat; } s_hm;
+
+static float hm_rand(void) { s_hm.rnd = s_hm.rnd * 1103515245u + 12345u; return (float)((s_hm.rnd >> 8) & 0xFFFFu) / 32768.0f - 1.0f; }
+
+static void hm_setup(int kind, int16_t speed, int16_t v0, int16_t off)
+{
+    setup();
+    memset(&s_hm, 0, sizeof(s_hm));
+    s_hm.kind = kind;
+    s_hm.tau = kind ? 0.0107f : 0.1f;
+    s_hm.g = 1.0f;
+    s_hm.vmax = 1e9f;
+    s_hm.rnd = 1u;
+    s_hm.hash = 2166136261u;
+    motor_hr_off = off;
+    D.p_kp = (float)param_gain(P_STEER_KP);   /* 부팅·주행 시작이 넣는 값(60). setup 이 D 를 지웠다 */
+    D.speed_cmd = speed;
+    if (v0 > 0) {               /* 순항에서 시작: 바퀴도 그 속도 */
+        D.step = DRIVE_CRUISE;
+        D.vin_out = D.last_input = D.cur_speed = v0;
+        s_hm.x[0] = s_hm.x[1] = (float)v0;
+    }
+}
+
+static void hm_tick(int16_t add)
+{
+    for (uint16_t i = 0; i < 2; i++) {
+        float tq = (float)D.tq_cmd[i];
+        for (int m = 0; m < 10; m++) {
+            if (s_hm.kind == 0) {
+                float d = ((float)D.w_cmd[i] - s_hm.x[i]) * (0.001f / s_hm.tau);
+                if ((s_hm.slew > 0.0f) && (d > s_hm.slew * 0.001f)) { d = s_hm.slew * 0.001f; }
+                s_hm.x[i] += d;
+                if (s_hm.x[i] > s_hm.vmax) { s_hm.x[i] = s_hm.vmax; }
+            }
+            else { s_hm.x[i] += (0.64f * s_hm.g * ((m < 6) ? s_hm.tq[i] : tq) - s_hm.x[i]) * (0.001f / s_hm.tau); }
+            if (s_hm.x[i] <= 5.0f) { continue; }
+            s_hm.acc[i] += s_hm.x[i] * (12.0f / 60000.0f);
+            while (s_hm.acc[i] >= 1.0f) {
+                s_hm.acc[i] -= 1.0f;
+                motor_encoder_pulse(i);
+                D.period[i] = (int32_t)(500000000.0f / (s_hm.x[i] + ((s_hm.x[i] > 600.0f) ? s_hm.noise * hm_rand() : 0.0f)));
+            }
+        }
+        s_hm.tq[i] = tq;
+    }
+    motor_feedback_update();
+    D.add_speed_l = add;
+    D.add_speed_r = (int16_t)-add;
+    motor_drive_step();
+    for (int i = 0; i < 2; i++) {
+        s_hm.hash = (s_hm.hash ^ (uint16_t)D.w_cmd[i]) * 16777619u;
+        s_hm.hash = (s_hm.hash ^ (uint16_t)D.tq_cmd[i]) * 16777619u;
+        if (D.tq_cmd[i] >= 4000) { s_hm.sat++; }
+    }
+}
+
+#endif
+
 int main(void)
 {
     int16_t v, a;
@@ -1000,6 +1064,183 @@ int main(void)
       (void)param_set_ram(P_DEV_TEST, 0);
       stop_reset();
       printf("  TST 6·7·8 좌우 차 비례 ok\n"); }
+#endif
+
+#if AGV_DEV_TESTS
+    {   /* 조향 여유 확보 1: 저장 최고 2993 rpm·24.2 V, 지금 22.0 V → 바퀴 최고 2721(= 2993 × 22.0 / 24.2). 기준 2600 + 조향 250.
+         * 끔(motor_hr_off)·TST 9 는 바깥 바퀴가 2721 에 붙어 좌우 차가 준다. 켬·TST 10 은 기준 속도를 2721 − (4 × 60 + 250) 으로 DCC 안에서 낮춰 좌우 차를 지킨다 */
+        float ratio[4];
+        for (int m = 0; m < 4; m++) {   /* 0 끔, 1 켬, 2 TST 9(끔), 3 TST 10(회전 기록, 켬과 같다) */
+            float sd = 0.0f, sc = 0.0f;
+            int16_t prev, drop = 0;
+            hm_setup(0, 2600, 2600, (int16_t)(m == 0));
+            if (m >= 2) { (void)param_set_ram(P_DEV_TEST, (int16_t)((m == 2) ? 9 : 10)); }
+            motor_hr_base(2993, 242);
+            (void)param_set_ram(P_BAT_DV, 220);
+            s_hm.vmax = 2993.0f * 220.0f / 242.0f;
+            prev = D.vin_out;
+            for (int t = 0; t < 1000; t++) {
+                hm_tick(250);
+                if (prev - D.vin_out > drop) { drop = (int16_t)(prev - D.vin_out); }
+                prev = D.vin_out;
+                if (t >= 800) { sd += s_hm.x[0] - s_hm.x[1]; sc += (float)(D.w_cmd[0] - D.w_cmd[1]); }
+            }
+            ratio[m] = sd / sc;
+            printf("  여유 확보 %s: 좌우 차 실제/지령 %.3f, 기준 %d rpm(예측 %d), 틱당 최대 감속 %d\n",
+                   (m == 1) ? "켬" : ((m == 0) ? "끔" : ((m == 2) ? "TST 9" : "TST 10")), ratio[m], D.vin_out, motor_hr.avail, drop);
+            if ((m == 0) || (m == 2)) { assert((D.vin_out == 2600) && (ratio[m] < 0.8f)); }
+            else { assert((ratio[m] > 0.98f) && (D.vin_out == motor_hr_cmd()) && (motor_hr.avail == 2720) && (D.vin_out == 2720 - 490) && (drop <= P.dcc) && (D.speed_cmd == 2600)); }   /* 2993 × 220 / 242 = 2720.9 를 버림 */
+        }
+        (void)param_set_ram(P_DEV_TEST, 0);
+    }
+    {   /* 2 저장값 없음·범위 밖(최고 7000, 전압 15.0 V, 0): 같은 낮은 전압·조향에서 바퀴 지령·토크 수열이 끔과 한 비트까지 같다 */
+        static const int16_t bt[4][2] = { { 0, 0 }, { 7000, 242 }, { 2993, 150 }, { 400, 242 } };
+        uint32_t h0 = 0;
+        for (int k = 0; k < 5; k++) {
+            hm_setup(0, 2600, 2600, (int16_t)(k == 0));
+            if (k > 0) { motor_hr_base(bt[k - 1][0], bt[k - 1][1]); }
+            (void)param_set_ram(P_BAT_DV, 220);
+            s_hm.vmax = 2721.0f;
+            for (int t = 0; t < 1000; t++) { hm_tick(250); }
+            if (k == 0) { h0 = s_hm.hash; }
+            else        { assert((s_hm.hash == h0) && (motor_hr.top == 0) && (motor_hr_cmd() == 2600)); }
+        }
+        printf("  여유 확보 저장값 없음·범위 밖 4판: 수열이 끔과 같음\n");
+    }
+    {   /* 3 전압 충분(저장 2993 rpm·24.2 V, 지금 24.2 V, 기준 2363): 느린 구동기(모형 (가) τ 1·2·3 s × ACC 8·20·40 × 최고 2560·3200),
+         * 짐(지령 1차 0.1 s + 가속 한계 400·800 rpm/s), 사행(±100·200·300 × 주기 1.5·3 s, τ 0.1·1·3 s), rpm 잡음 ±100 에서 속도가 바뀌지 않는다:
+         * 바퀴 지령·토크 수열이 끔과 한 비트까지 같다 */
+        static const float taus[3] = { 1.0f, 2.0f, 3.0f }, gs[2] = { 1.0f, 1.25f }, sls[2] = { 400.0f, 800.0f }, stau[3] = { 0.1f, 1.0f, 3.0f };
+        static const int16_t accs[3] = { 8, 20, 40 }, amps[3] = { 100, 200, 300 };
+        int runs = 0, same = 0;
+        for (int c = 0; c < 18 + 6 + 18; c++) {
+            uint32_t h[2];
+            for (int m = 0; m < 2; m++) {
+                int sway = (c >= 24);
+                hm_setup((c < 18) || sway ? 1 : 0, 2363, (int16_t)(sway ? 2363 : 0), (int16_t)m);
+                motor_hr_base(2993, 242);
+                (void)param_set_ram(P_BAT_DV, 242);
+                s_hm.noise = 100.0f;
+                if (c < 18)     { (void)param_set_ram(P_ACC, accs[c % 3]); s_hm.tau = taus[(c / 3) % 3]; s_hm.g = gs[c / 9]; }
+                else if (!sway) { (void)param_set_ram(P_ACC, accs[(c - 18) % 3]); s_hm.slew = sls[(c - 18) / 3]; }
+                else            { s_hm.g = 1.25f; s_hm.tau = stau[(c - 24) % 3]; s_hm.tq[0] = s_hm.tq[1] = 2363.0f / (0.64f * 1.25f); }
+                for (int t = 0; t < 4000; t++) {
+                    int16_t add = sway ? (int16_t)((float)amps[((c - 24) / 3) % 3] * sinf(6.2831853f * (float)t / (((c - 24) / 9) ? 300.0f : 150.0f))) : 0;
+                    hm_tick(add);
+                }
+                h[m] = s_hm.hash;
+                if (m == 0) { assert(motor_hr.avail == 2993); }
+            }
+            runs++;
+            if (h[0] == h[1]) { same++; } else { printf("  여유 확보 전압 충분 다름 c %d\n", c); }
+        }
+        printf("  여유 확보 전압 충분(느린 구동기 18·짐 6·사행 18판, 잡음 ±100): %d판 중 수열 같음 %d판\n", runs, same);
+        assert(same == runs);
+    }
+    {   /* 4 전압 24.2 → 22.4 V(60 s) → 유지 10 s → 24.2 V(60 s) → 유지 40 s, 바퀴 최고 = 2993 × V / 24.2, 기준 2600, 조향 100.
+         * 상한이 전압을 따라 내려갔다 올라오고(방향 바뀜 1) 원래 속도로 돌아온다. 24.2 V 에서는 상한(2993 − 340)이 기준보다 높아 아무것도 안 바뀐다 */
+        int16_t vs[400], lo = 32767;
+        int nv = 0, flips = 0, dir = 0, back = -1;
+        hm_setup(0, 2600, 2600, 0);
+        motor_hr_base(2993, 242);
+        for (int t = 0; t < 17000; t++) {
+            float v = (t < 6000) ? (242.0f - 18.0f * (float)t / 6000.0f) : ((t < 7000) ? 224.0f : ((t < 13000) ? (224.0f + 18.0f * (float)(t - 7000) / 6000.0f) : 242.0f));
+            (void)param_set_ram(P_BAT_DV, (int16_t)(v + 0.5f));
+            s_hm.vmax = 2993.0f * v / 242.0f;
+            hm_tick(100);
+            if (D.vin_out < lo) { lo = D.vin_out; }
+            if (D.vin_out < 2600) { back = t + 1; }
+            if ((t % 50) == 0) { vs[nv++] = D.vin_out; }
+        }
+        for (int k = 1; k < nv; k++) {      /* 0.5 s 간격 증감 방향 바뀜 */
+            int d = (vs[k] > vs[k - 1]) ? 1 : ((vs[k] < vs[k - 1]) ? -1 : 0);
+            if (d && dir && (d != dir)) { flips++; }
+            if (d) { dir = d; }
+        }
+        printf("  여유 확보 전압 내림·올림: 최저 %d rpm, 방향 바뀜 %d, 원래 속도 %.1f s(전압 24.2 V 뒤 %.1f s)\n",
+               lo, flips, (float)back * 0.01f, (float)(back - 13000) * 0.01f);
+        assert((flips == 1) && (lo > 2400) && (lo < 2460) && (back > 7000) && (back < 13000 + 300) && (D.vin_out == 2600));
+    }
+    {   /* 5 전압 처짐이 속도에 따름: V = 23.0 V − 처짐 × (바퀴 평균 − 2300) / 500, 처짐 0·0.3·0.6·1.0·1.5 V. 기준 2822, 조향 150, 120 s.
+         * 상한이 낮추면 전압이 올라 상한이 오르는 고리(이득 = 124 rpm/V × 처짐/500 < 0.4)가 자리 잡는다: 끝 20 s 기준 변화 ≤ 2 rpm */
+        static const float sag[5] = { 0.0f, 3.0f, 6.0f, 10.0f, 15.0f };
+        for (int k = 0; k < 5; k++) {
+            int16_t lo = 32767, hi = 0;
+            int flips = 0, dir = 0;
+            int16_t prev = 0;
+            hm_setup(0, 2822, 2822, 0);
+            motor_hr_base(2993, 242);
+            for (int t = 0; t < 12000; t++) {
+                float v = 230.0f - sag[k] * (0.5f * (s_hm.x[0] + s_hm.x[1]) - 2300.0f) / 500.0f;
+                (void)param_set_ram(P_BAT_DV, (int16_t)(v + 0.5f));
+                s_hm.vmax = 2993.0f * v / 242.0f;
+                hm_tick(150);
+                if (t >= 10000) { if (D.vin_out < lo) { lo = D.vin_out; } if (D.vin_out > hi) { hi = D.vin_out; } }
+                if ((t % 50) == 0) {
+                    int d = (D.vin_out > prev) ? 1 : ((D.vin_out < prev) ? -1 : 0);
+                    if (d && dir && (d != dir)) { flips++; }
+                    if (d) { dir = d; }
+                    prev = D.vin_out;
+                }
+            }
+            printf("  여유 확보 전압 처짐 %.1f V/500 rpm: 끝 20 s 기준 %d~%d, 방향 바뀜 %d\n", sag[k] * 0.1f, lo, hi, flips);
+            assert((hi - lo <= 2) && (flips <= 2) && (lo < 2822));
+        }
+    }
+    {   /* 6 전압 0.1 V 칸 떨림: 23.0·23.1 V 가 고르게 번갈아도(60 s) 자리 잡은 뒤 기준 속도가 그대로다 */
+        int16_t v0 = 0;
+        int moves = 0;
+        hm_setup(0, 2822, 2822, 0);
+        motor_hr_base(2993, 242);
+        for (int t = 0; t < 6000; t++) {
+            (void)param_set_ram(P_BAT_DV, (int16_t)((hm_rand() > 0.0f) ? 231 : 230));
+            s_hm.vmax = 2993.0f * 230.5f / 242.0f;
+            hm_tick(100);
+            if (t == 1000) { v0 = D.vin_out; }
+            if ((t > 1000) && (D.vin_out != v0)) { moves++; }
+        }
+        printf("  여유 확보 전압 칸 떨림 23.0·23.1 V: 기준 %d, 10 s 뒤 바뀐 틱 %d\n", v0, moves);
+        assert((moves == 0) && (v0 < 2822));
+    }
+    {   /* 7 하한: 전압 12.0 V(예측 1484)면 상한이 하한 max(SPN, 지령/2) = 1300 에 멈추고 차는 계속 간다 */
+        hm_setup(0, 2600, 2600, 0);
+        motor_hr_base(2993, 242);
+        (void)param_set_ram(P_BAT_DV, 120);
+        s_hm.vmax = 1000.0f;
+        for (int t = 0; t < 1000; t++) { hm_tick(100); }
+        printf("  여유 확보 하한: 기준 %d rpm(예측 %d), 바퀴 %.0f\n", D.vin_out, motor_hr.avail, s_hm.x[0]);
+        assert((D.vin_out == ((P.min_speed > 1300) ? P.min_speed : 1300)) && (motor_hr_cmd() == D.vin_out) && (s_hm.x[1] > 900.0f));
+    }
+    {   /* 8 상한이 걸린 채 지령 바꿈(22.0 V, 상한 2230): 2600 → 1500(상한 위라 그대로 1500) → 2600(바로 상한으로) */
+        int16_t v1;
+        hm_setup(0, 2600, 2600, 0);
+        motor_hr_base(2993, 242);
+        (void)param_set_ram(P_BAT_DV, 220);
+        s_hm.vmax = 2721.0f;
+        for (int t = 0; t < 500; t++) { hm_tick(250); }
+        assert(D.vin_out == 2230);
+        D.speed_cmd = 1500;
+        for (int t = 0; t < 500; t++) { hm_tick(250); }
+        v1 = D.vin_out;
+        D.speed_cmd = 2600;
+        for (int t = 0; t < 500; t++) { hm_tick(250); }
+        printf("  여유 확보 지령 바꿈: 2600 → 1500 에서 %d → 2600 에서 %d\n", v1, D.vin_out);
+        assert((v1 == 1500) && (D.vin_out == 2230));
+    }
+    {   /* 9 조향 봉우리: 곡선(조향 400 을 3 s) 동안 상한이 내려가고, 끝나고 3 s 뒤부터 봉우리가 줄어 틱당 1 rpm 으로 돌아온다(22.0 V, 기준 2600) */
+        int16_t in = 0;
+        hm_setup(0, 2600, 2600, 0);
+        motor_hr_base(2993, 242);
+        (void)param_set_ram(P_BAT_DV, 220);
+        s_hm.vmax = 2721.0f;
+        for (int t = 0; t < 2000; t++) {
+            hm_tick((int16_t)(((t >= 300) && (t < 600)) ? 400 : 100));
+            if (t == 599) { in = D.vin_out; }
+        }
+        printf("  여유 확보 조향 봉우리: 곡선 중 %d, 곡선 뒤 14 s %d\n", in, D.vin_out);
+        assert((in == 2720 - 640) && (D.vin_out <= 2720 - 340) && (D.vin_out >= 2720 - 340 - 30));   /* 올림 문턱 30 안 */
+    }
+    motor_hr_off = 0;
 #endif
 
     {   /* 합 포화 되돌림(v0.48.0): 모형 (가)에서 고치기 전(v0.47.0, PI 단독 4000 만 봄)보다 4000·0 에 덜 붙는다 */

@@ -143,6 +143,7 @@ typedef struct {
     float idrop;            /* 센서 점이 곡선 위인 동안 적분 빠짐 최대 rpm: 그때까지 최대 |적분| - 지금 |적분| (AGV_DEV_TESTS) */
     int   pin;              /* 곡선 진입(센서 점이 곡선 앞 절반) 가이드 |위치| 최대 단위 */
     uint32_t hash;          /* 틱마다 조향 출력(D.p_pi_out) 비트의 FNV 해시. 고치기 전·후 수열 비교용 */
+    float dratio;           /* 곡선 정상 구간(wob 와 같은 구간) 실제 바퀴 rpm 차 합 / 지령 차 합 */
 } res_t;
 
 /* 모형 어긋남: 실제 휠 간격·GD 배율, 왼쪽 펄스 손실 %, 오른쪽 바퀴 이동 배율 */
@@ -152,6 +153,11 @@ static struct { float x, y, th, rpm[2], acc[2], s, drop, tq[2]; } s_v;
 /* 1: 바퀴가 지령 rpm 대신 토크 지령(DAC)을 따른다. 앱 analysis/speedloop 맞춤 (가): 0.64 rpm/DAC, τ 10.7 ms, 순수 지연 6.2 ms.
  * 속도 PI 가 고리 안에 들어가 TST 0(기본 루프)·2(예전 루프)가 갈린다. 증분 모형이라 DAC 상한 4000 = 2560 rpm(27 m/min) 아래에서만 쓴다 */
 static int s_tqp;
+static float s_vmax = RPM_MAX;  /* 바퀴 최고 rpm. 조향 여유 확보 시험은 전압 상한으로 낮춘다 */
+static uint16_t s_adc;          /* 0 아니면 배터리 ADC(sim 이 부팅 뒤 넣는다. 0 = 300 << 4) */
+#if AGV_DEV_TESTS
+static int16_t s_hr_top, s_hr_bat;   /* 0 아니면 조향 여유 확보 저장 최고 rpm·전압(sim 이 부팅 뒤 넣는다) */
+#endif
 static float s_gd = 250.0f;     /* 센서 거리(모형과 GD 같음) */
 static float s_cross_x, s_cross_w;   /* 교차 테이프 x mm·폭 mm. 폭 0 = 없음 */
 static const case_t *s_c;
@@ -330,7 +336,7 @@ static void plant(void)
             if (s_v.rpm[i] - prev > lim)  { s_v.rpm[i] = prev + lim; }
             if (prev - s_v.rpm[i] > lim)  { s_v.rpm[i] = prev - lim; }
         }
-        if (s_v.rpm[i] > RPM_MAX)     { s_v.rpm[i] = RPM_MAX; }
+        if (s_v.rpm[i] > s_vmax)      { s_v.rpm[i] = s_vmax; }
         if (s_v.rpm[i] > 5.0f) {
             s_v.acc[i] += s_v.rpm[i] / 500.0f;
             while (s_v.acc[i] >= 1.0f) {
@@ -381,7 +387,7 @@ static void sim(const case_t *c, res_t *r)
     float out_prev = 0.0f, wd_prev = 0.0f, per_sum = 0.0f, d_prev = 0.0f;
     int   nj50 = 0;
     int   wn = 0, wdir = 0, wflips = 0, vdir = 0, vprev = 0;
-    float wmin = 0.0f, wmax = 0.0f, wext = 0.0f, wref = 0.0f;
+    float wmin = 0.0f, wmax = 0.0f, wext = 0.0f, wref = 0.0f, da = 0.0f, dc = 0.0f;
     int   risk_prev = 0;
 #if AGV_DEV_TESTS
     float i_peak = 0.0f;
@@ -410,7 +416,10 @@ static void sim(const case_t *c, res_t *r)
     host_reset();
     memset(&D, 0, sizeof(D));
     sys_boot();
-    host.adc = 300u << 4;
+    host.adc = s_adc ? s_adc : (300u << 4);
+#if AGV_DEV_TESTS
+    if (s_hr_top) { motor_hr_base(s_hr_top, s_hr_bat); }
+#endif
     for (t = 0; t < 60; t++) { scan(); }
     assert(sys_power_on());
     assert(param_set_ram(P_LEGACY_QUIRKS, (int16_t)c->lg) == 0);
@@ -564,6 +573,8 @@ static void sim(const case_t *c, res_t *r)
         }
         if (in_curve && (s_v.s > LEAD_MM + 800.0f) && (D.control == RUN_DRIVE)) {    /* 바퀴 지령 차 흔들림·방향 바뀜 */
             float d = fabsf((float)(D.w_cmd[0] - D.w_cmd[1]));
+            da += s_v.rpm[0] - s_v.rpm[1];
+            dc += (float)(D.w_cmd[0] - D.w_cmd[1]);
             if (wn == 0) { wmin = wmax = wref = d; }
             if (d < wmin) { wmin = d; }
             if (d > wmax) { wmax = d; }
@@ -654,7 +665,47 @@ printf("T %6.0f %d dev %6.1f pos %3d trk %d out %6.0f v %5d rpm %5.0f %5.0f risk
     r->st_wd_p95 = p95(s_wd, ns);
     r->wob = (wn > 0) ? (((wmax + wmin) > 0.0f) ? 100.0f * (wmax - wmin) / (wmax + wmin) : 0.0f) : -1.0f;
     r->wflip = (wn > 0) ? (float)wflips / ((float)wn * 0.01f) : 0.0f;
+    r->dratio = (dc != 0.0f) ? da / dc : 0.0f;
 }
+
+#if AGV_DEV_TESTS
+/* 조향 여유 확보(motor.h motor_hr, 개발 이미지만) 폐루프: 반경 3 m 90도 곡선 30 m/min(2835 rpm), wide, 바퀴 지령 1차 0.1 s + 최고 rpm(전압 상한).
+ * 칸 0 저장값 없음·최고 3540(켬), 1 저장 2993 rpm·24.2 V, 지금 23.9 V(ADC 2937: 예측 2955)·최고 2950(곡선 조향 약 290 rpm 이 안 들어간다, 켬),
+ * 2·3 = 1·0 을 끔(TST 9). 칸 1 은 곡선 앞 직선부터 상한(2955 − 240 − 봉우리)으로 달린다 */
+static int hr_table(res_t *out)
+{
+    case_t c = { 32, 3000.0f, 90.0f, 1, 30, 30, 31, 0.1f, 0, 0 };
+    static const char *nm[4] = { "저장값 없음 최고 3540 켬", "23.9 V 최고 2950 켬", "23.9 V 최고 2950 끔", "저장값 없음 최고 3540 끔" };
+    int k;
+    for (k = 0; k < 4; k++) {
+        int low = (k == 1) || (k == 2);
+        s_vmax = low ? 2950.0f : RPM_MAX;
+        s_adc = low ? (uint16_t)(2937u << 4) : 0u;
+        s_hr_top = low ? 2993 : 0;
+        s_hr_bat = low ? 242 : 0;
+        s_tst = (k >= 2) ? 9 : 0;
+        sim(&c, &out[k]);
+        printf("  여유 확보 곡선 R3000 %s: 편차 최대 %.1f RMS %.1f mm, 좌우 차 실제/지령 %.3f, 곡선 최저 %.1f m/min, 예측 %d, 잃음 %d 위험 %d 오류 %d, 끝 기준 %d\n",
+               nm[k], out[k].max, out[k].rms, out[k].dratio, out[k].vmin, motor_hr.avail, out[k].lost, out[k].risk, out[k].err, D.v_cmd);
+        assert((k != 1) || ((motor_hr.avail == 2955) && (D.v_cmd == motor_hr_cmd()) && (D.v_cmd < param_rpm(30))));
+        {   /* 조향 기록기: 처음 낮출 때 사건 한 번(tape_w = 예측 rpm), 표본 단계 6(400 + 상한이 기준 속도를 낮춤), 설정 turn_90 칸 = hr_cap(주행 기록) = 가장 낮은 기준 속도 */
+            uint16_t i, ev = 0, s6 = 0;
+            for (i = 0; (i < agv_steerlog.ev_n) && (i < STEERLOG_EV); i++) {
+                if (agv_steerlog.ev[i].kind == STEERLOG_EV_HR) { ev++; assert(agv_steerlog.ev[i].tape_w == motor_hr.avail); }
+            }
+            for (i = 0; i < agv_steerlog.n; i++) { if (((agv_steerlog.s[i].pf >> 8) & 7u) == 6u) { s6++; } }
+            printf("    기록기: 사건 HR %u, 단계 6 표본 %u/%u, hr_cap %d\n", ev, s6, agv_steerlog.n, agv_steerlog.cfg.turn_90);
+            assert((ev == (k == 1)) && ((s6 > 0) == (k == 1)) && ((agv_steerlog.cfg.turn_90 > 0) == (k == 1)) && (agv_steerlog.cfg.tst != STEERLOG_TST_TURN));
+            assert((k != 1) || ((agv_steerlog.cfg.turn_90 < param_rpm(30)) && ((float)agv_steerlog.cfg.turn_90 < (out[k].vmin + 0.5f) * P.one_meter_rpm)));
+        }
+    }
+    s_vmax = RPM_MAX;
+    s_adc = 0;
+    s_hr_top = s_hr_bat = 0;
+    s_tst = 0;
+    return k;
+}
+#endif
 
 static void show(const char *name, const case_t *c, const res_t *r)
 {
@@ -2921,6 +2972,17 @@ int main(int argc, char **argv)
         printf("  기본 조향 해시 %08lx\n", (unsigned long)h);
         assert(h == 0x97564846u);
     }
+#if AGV_DEV_TESTS
+    {   /* 조향 여유 확보: 최고 rpm 이 기준 + 곡선 조향보다 낮으면 켬은 속도를 낮춰 좌우 차를 지킨다. 끔은 바깥 바퀴가 붙어 좌우 차가 준다 */
+        res_t hr[4];
+        (void)hr_table(hr);
+        assert((hr[1].dratio > 0.97f) && (hr[1].vmin < 29.0f));
+        assert((hr[0].lost == 0) && (hr[1].lost == 0) && (hr[0].err == 0) && (hr[1].err == 0) && (hr[1].risk == 0));
+        /* 켬은 곡선 앞 직선부터 상한 속도로 들어가 편차 RMS·최대 모두 작다 */
+        assert((hr[2].dratio < hr[1].dratio - 0.1f) && (hr[2].rms > hr[1].rms) && (hr[2].max > hr[1].max));
+        assert(hr[3].hash == hr[0].hash);   /* 저장값 없음: 켬·끔 조향 출력 수열이 한 비트까지 같다 */
+    }
+#endif
 #if AGV_DEV_TESTS
     /* 아래 곡선·직선 회귀의 기준값은 37차 자동 이득·예전 끝 처리(TST 2 = 53차 TST 0)에서 잰 것이다. 기본은 위 해시가 지킨다.
      * 기본(K_P 60 고정)은 이 모형(바퀴 1차 지연 0.1·0.15 s)에서 wide 편차 최대가 A·B 58.5·66.4 mm(TST 2 47.8·56.4)이고

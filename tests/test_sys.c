@@ -1338,7 +1338,7 @@ static void boot_keys(uint16_t keys, int keep);
 /* TST 임시 시험: EEPROM 85 에 남아 부팅 뒤 되살아난다(v0.64.0 까지 쓰던 82 는 읽지 않는다). K_P·K_I·FF 원래 값은 그대로 둔다.
  * 0 기본(두 깃발 0: 속도 루프·끝 처리 A+B·속도 비례, K_P·K_I 0 = 60·5), 1 새 조향 + 예전 속도 루프,
  * 2 예전(두 깃발 1: 예전 속도 루프·끝 감쇠, 속도 비례 없음, K_P·K_I 0 = 자동 이득), 3 예전 조향 + 새 속도 루프,
- * 4~8 긴 차 사행 시험(두 깃발 0, param_tst 로 고른다. 튜닝 주행은 param_tst 0) */
+ * 4~8 긴 차 사행 시험, 9 조향 여유 확보 끔(두 깃발 0, param_tst 로 고른다. 튜닝 주행은 param_tst 0) */
 static void test_tst(void)
 {
     char c[5];
@@ -1385,9 +1385,9 @@ static void test_tst(void)
         boot_keys(0, 1);
         assert(param_get(P_DEV_TEST) == 0 && param_tst == 0 && !param_tst_steer_old && !param_tst_speed_old);
     }
-    host.ee[PARAM_DEV_TEST_ADDR] = 9;                 /* 9 는 예약: 저장돼 있어도 부팅 때 0 */
+    host.ee[PARAM_DEV_TEST_ADDR] = 9;                 /* 9(조향 여유 확보 끔)도 되살아난다 */
     boot_keys(0, 1);
-    assert(param_get(P_DEV_TEST) == 0 && param_tst == 0 && !param_tst_steer_old && !param_tst_speed_old);
+    assert(param_get(P_DEV_TEST) == 9 && param_tst == 9 && !param_tst_steer_old && !param_tst_speed_old);
     for (k = 4; k <= 8; k += 4) {                     /* 새 번지에 이 이미지가 쓴 4·8 은 되살아난다 */
         host.ee[PARAM_DEV_TEST_ADDR] = (uint16_t)k;
         boot_keys(0, 1);
@@ -1399,7 +1399,8 @@ static void test_tst(void)
     guide_reply(0);
     tick();
     assert(D.flag_run && param_tst == 0 && param_get(P_DEV_TEST) == 8);
-    host.ee[PARAM_DEV_TEST_ADDR] = 3;                 /* 3 은 예전 조향 + 새 속도 루프로 되살아난다 */
+    assert(motor_hr_off == 1);                        /* 튜닝 주행은 조향 여유 확보도 끈다(sys.c 매 틱) */
+    host.ee[PARAM_DEV_TEST_ADDR] = 3;                /* 3 은 예전 조향 + 새 속도 루프로 되살아난다 */
     boot_keys(0, 1);
     assert(param_get(P_DEV_TEST) == 3 && param_tst_steer_old && !param_tst_speed_old);
     boot();
@@ -1415,8 +1416,26 @@ static void test_tst(void)
     param_tst = 0;
     ticks(120);
     drive_up();
-    assert(D.flag_run && param_tst == 5);             /* 평소 주행은 다시 건다 */
+    assert(D.flag_run && param_tst == 5 && motor_hr_off == 0);   /* 평소 주행은 다시 건다 */
     (void)param_set(P_DEV_TEST, 0);
+    {   /* 조향 여유 확보 저장값: 부팅이 t1 기준값(111 최고 rpm, 119 전압)을 검사 칸(110)이 맞고 범위(500~6000, 200~300) 안일 때만 넣는다 */
+        static const struct { int16_t top, bat; int good, ok; } bc[5] = {
+            { 2993, 242, 1, 1 }, { 2993, 242, 0, 0 }, { 7000, 242, 1, 0 }, { 2993, 150, 1, 0 }, { 400, 242, 1, 0 } };
+        for (k = 0; k < 5; k++) {
+            uint16_t i, sum = 0;
+            host.ee[tune_base_addr[TUNE_BASE_TOP]] = (uint16_t)bc[k].top;
+            host.ee[tune_base_addr[TUNE_BASE_BAT]] = (uint16_t)bc[k].bat;
+            for (i = 0; i < TUNE_BASE_N; i++) {
+                if ((i != TUNE_BASE_TOP) && (i != TUNE_BASE_BAT)) { host.ee[tune_base_addr[i]] = 0; }
+                sum = (uint16_t)(sum + host.ee[tune_base_addr[i]]);
+            }
+            host.ee[TUNE_EE_CHECK] = (uint16_t)(bc[k].good ? (TUNE_BASE_MARK ^ sum) : 0x1234u);
+            boot_keys(0, 1);
+            assert((motor_hr.top == (bc[k].ok ? bc[k].top : 0)) && (motor_hr.vbase == (bc[k].ok ? bc[k].bat : 0)));
+        }
+        boot();
+        assert(motor_hr.top == 0);                    /* 빈 칩 */
+    }
     printf("  TST ok\n");
 }
 

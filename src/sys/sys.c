@@ -85,6 +85,9 @@ void sys_boot(void)
     storage_load();
     acs_out_boot(&storage_queued);
     tune_load();
+#if AGV_DEV_TESTS
+    motor_hr_base(tune_base_valid() ? tune_base(TUNE_BASE_TOP) : 0, tune_base(TUNE_BASE_BAT));   /* t1 저장 최고 rpm·전압(조향 여유 확보) */
+#endif
     curvelog_reset();              /* 곡선 기록기는 전원 투입마다 비운다 */
 #if AGV_DEV_TESTS
     steerlog_reset();
@@ -113,6 +116,9 @@ static void scan_10ms(void)
         guide_poll();
         run_coordinate();
         if (tune_active()) { tune_run(); }
+#if AGV_DEV_TESTS
+        motor_hr_off = (int16_t)tune_active();   /* 튜닝 주행(t1 최고 rpm 등)은 속도를 스스로 정한다: 조향 여유 확보 끔 */
+#endif
         motor_run();
         run_seq();
         tagact_tick();             /* 센서 정지(AGV_STOP( …, FROM_SENSOR )). site_manual 의 사이트 센서 정지와 같은 자리 */

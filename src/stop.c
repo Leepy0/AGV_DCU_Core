@@ -501,7 +501,8 @@ void stop_begin_runtime(int16_t reason)
 {
     stop_feedback_t fb;
     int16_t entry = (D.last_input >= 0) ? D.last_input : (int16_t)(-D.last_input);
-    int16_t maximum = (reason == STOP_REASON_TURN_ANGLE) ? stop_turn_vmax() : D.speed_cmd;
+    /* 순항 상한은 주행 단계와 같은 기준 속도(조향 여유 확보가 낮춘 값, motor_hr_cmd). 낮춘 속도로 달리다 순항 정지에서 다시 올리지 않는다 */
+    int16_t maximum = (reason == STOP_REASON_TURN_ANGLE) ? stop_turn_vmax() : motor_hr_cmd();
 
     if ((reason != STOP_REASON_TURN_ANGLE) && (maximum < entry)) { maximum = entry; }
     /* 바닥 속도 아래는 바퀴가 안 돈다. 그 구간을 건너뛰어 회전 시작 지연을 줄인다 */
@@ -616,7 +617,7 @@ static int16_t traffic_due(void)
     stop_ctrl_t probe;
     stop_feedback_t fb;
     int16_t entry = (D.last_input >= 0) ? D.last_input : (int16_t)(-D.last_input);
-    int16_t maximum = (D.speed_cmd > entry) ? D.speed_cmd : entry;
+    int16_t maximum = (motor_hr_cmd() > entry) ? motor_hr_cmd() : entry;   /* 현장 이미지 motor_hr_cmd() = D.speed_cmd */
 
     get_feedback(&fb, STOP_REASON_TRAFFIC_POSITION);
     stop_ctrl_begin(&probe, STOP_REASON_TRAFFIC_POSITION, entry, maximum, P.acc, P.dcc,

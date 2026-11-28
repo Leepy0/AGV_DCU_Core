@@ -42,6 +42,30 @@ int16_t motor_raw_rpm(uint16_t wheel);          /* 스파이크 컷 전 rpm. 327
 void    motor_spike_set(int16_t rpm);           /* 측정 rpm 스파이크 컷. 0 = 기본 MOTOR_RPM_SPIKE */
 int16_t motor_spike(void);
 
+/* 조향 여유 확보(속도 자동 낮춤). 개발 이미지(AGV_DEV_TESTS)만: 실차 확인 뒤 현장 이미지에 넣는다(현장 이미지는 코드가 없어 v0.66.0 과 같다).
+ * 예측: 낼 수 있는 rpm = t1 저장 최고 rpm(EEPROM 111) × 거른 전압 / 저장 전압(119). 전압은 P_BAT_DV 를 매 틱(서 있을 때도) 2.56 s 로 거른다.
+ *   부팅이 motor_hr_base 로 넣는다(기준값 검사 칸이 맞을 때만). 저장값이 없거나 범위(500~6000 rpm, 20.0~30.0 V) 밖이면 기능 없음.
+ * 상한 = 예측 − 조향 여유, 여유 = max(150, 4단위 × K_P × 250/GD + 조향 바퀴 몫 봉우리). 봉우리는 줄 따라가기 중에만 잡고 3 s 둔 뒤 틱당 1 rpm 줄인다.
+ *   하한 max(SPN, 지령/2). 내릴 때는 바로(램프가 S커브·DCC 로 따라간다), 올릴 때는 30 rpm 넘게 높아야 틱당 1 rpm.
+ * 기준 속도 = min(D.speed_cmd, 상한): 지령이 상한 이하이면 아무것도 바꾸지 않는다. RUN_DRIVE 주행 단계·위험 감속 재가속과 정지 순항 상한만 쓴다.
+ * 튜닝 주행(sys.c 가 매 틱 motor_hr_off)·TST 9 는 끔. 주행이 끝나면(motor_run 정지 분기) 상한과 봉우리를 지운다 */
+#if AGV_DEV_TESTS
+typedef struct {
+    int16_t  top, vbase;     /* 저장 최고 rpm·그때 전압(0.1 V). 0 = 없음(기능 없음) */
+    int16_t  avail;          /* 지금 예측 rpm. 0 = 없음 */
+    int16_t  cap;            /* 속도 상한 rpm. 0x7FFF = 없음 */
+    int32_t  vf;             /* 거른 전압 × 256(0.1 V 단위). 0 = 아직 */
+    int16_t  pk, pkh;        /* |조향 바퀴 몫(add_speed_l)| 봉우리 rpm, 남은 잡음 틱 */
+} motor_hr_t;
+extern motor_hr_t motor_hr;
+extern int16_t motor_hr_off;                    /* 1 = 끔(튜닝 주행). sys.c 가 매 틱 쓴다 */
+int16_t motor_hr_cmd(void);                     /* 지금 기준 속도 지령. 상한이 안 걸리면 D.speed_cmd */
+void    motor_hr_base(int16_t top_rpm, int16_t bat_dv);   /* 저장 최고 rpm·전압. 범위 밖이면 없음으로 둔다 */
+#else
+#include "agv/drive.h"
+#define motor_hr_cmd() (agv_drive.speed_cmd)   /* 현장 이미지: 기능 없음 */
+#endif
+
 /* 속도 루프는 기본(위 MOTOR_SPEED_*). 개발 이미지 TST 1·2(param_tst_speed_old)만 예전(PI 되먹임 D.rpm_avg, *_OLD 이득, FF 파라미터).
  * D.rpm_avg 는 어느 쪽이든 6표본 평균이다 */
 #if AGV_DEV_TESTS

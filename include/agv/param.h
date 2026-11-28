@@ -169,7 +169,8 @@ int16_t  param_gain(uint16_t idx);
  *  3 예전 조향 + 새 속도 루프. 1·3 은 원인 가르기용으로 기존 경로를 고르기만 한다(v0.57.0).
  *  4~8 긴 차 직선 사행 시험(v0.65.0). 그 밖의 조향·속도 루프는 0 과 같다.
  *    4 차동 오차 되먹임 kw 0.6, 5 kw 0.8(steer.c diff_fb), 6 속도 루프 좌우 차 비례 ×4, 7 ×8(motor.c diff_p, 0.1 s 거름), 8 = 4 + 6.
- *  10 회전 기록: 제어는 0 과 같고 조향 기록기가 주행 대신 제자리 회전을 기록한다(steerlog.h STEERLOG_TST_TURN). 9 는 다른 시험 몫이라 지금은 0 과 같다.
+ *  9 조향 여유 확보(속도 자동 낮춤, motor.h motor_hr) 끔. 비교 시험용. 그 밖은 0 과 같다.
+ *  10 회전 기록: 제어는 0 과 같고 조향 기록기가 주행 대신 제자리 회전을 기록한다(steerlog.h STEERLOG_TST_TURN).
  * 두 깃발·param_tst 와 D.p_kp·D.p_ki 는 이 함수가 맞춘다: 부팅·TST 저장 때, 주행 시작 때(TST 0 이 아니면. 튜닝 주행은 param_tst 0) */
 extern int16_t param_tst_steer_old;
 extern int16_t param_tst_speed_old;

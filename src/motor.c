@@ -98,6 +98,72 @@ static int16_t s_direct;
 /* 정렬 회전 끝: 감속에 쓰는 남은 각(tape_left_filter). 엔코더로 돈 만큼 매 틱 빼고 측정값과의 차는 TAPE_LEFT_SLEW_DEG 까지 */
 static struct { int16_t ok; int32_t turned; float left; } s_lf;
 
+#if AGV_DEV_TESTS
+/* 조향 여유 확보(motor.h, 개발 이미지만). 상수 근거 */
+#define HR_TOP_LO   500      /* 저장 최고 rpm 이 이 범위 밖이면 기능 없음: 지령 상한 4095·스파이크 컷 6000(ident.h TOP_*) 안의 상식 범위 */
+#define HR_TOP_UP   6000
+#define HR_BAT_LO   200      /* 저장 전압 20.0~30.0 V(24 V 계통. 낮음 23.0·높음 28.0 경보 둘레) 밖이면 기능 없음 */
+#define HR_BAT_UP   300
+#define HR_UNITS    4        /* 여유 편차: Kp 가 오르기 시작하는 편차(steer.c GUIDE_KP_RAMP_LO). 그 안이 평소 줄 따라가기 */
+#define HR_MIN      150      /* 여유 최소 rpm: rpm 1표본 잡음 ±100 + 추종 ±40 */
+#define HR_HYS      30       /* 올림 문턱 rpm: 전압 0.1 V 칸(24 V 에서 약 12 rpm)보다 커서 일정한 조건에서 상한이 그대로다 */
+#define HR_DHYS     10       /* 내림 문턱 rpm: 0.1 V 칸을 오가는 전압을 2.56 s 로 거른 떨림(σ 약 3 rpm)으로 상한이 조금씩 내려앉지 않게 */
+#define HR_PK_HOLD  300      /* 조향 봉우리를 3 s 잡아 둔다: 주기 6 s 까지의 사행은 봉우리 사이에서 상한이 오르내리지 않는다. 그 뒤 틱당 1 rpm 줄어든다 */
+
+motor_hr_t motor_hr;
+int16_t motor_hr_off;
+
+static int16_t hr_off(void) { return (int16_t)(motor_hr_off || (param_tst == 9)); }   /* TST 9: 비교 시험용으로 끈다 */
+
+void motor_hr_base(int16_t top_rpm, int16_t bat_dv)
+{
+    int16_t ok = (int16_t)((top_rpm >= HR_TOP_LO) && (top_rpm <= HR_TOP_UP) && (bat_dv >= HR_BAT_LO) && (bat_dv <= HR_BAT_UP));
+    motor_hr.top = ok ? top_rpm : 0;
+    motor_hr.vbase = ok ? bat_dv : 0;
+}
+
+/* 매 틱(motor_feedback_update). 전압 dV × 256. 주행 중(flag_run)은 1/256 = 2.56 s 로 거르고(부하 처짐·잡음),
+ * 주행 밖(서 있음)은 그대로 따른다: 부팅 직후·충전·교체 뒤 출발 첫 틱에 상한이 바로 맞는다 */
+static void hr_volt(void)
+{
+    int32_t v = (int32_t)param_get(P_BAT_DV) * 256L;
+    motor_hr.vf = ((motor_hr.vf > 0) && D.flag_run) ? (motor_hr.vf + ((v - motor_hr.vf) >> 8)) : v;
+}
+
+/* 상한의 하한 max(SPN, 지령/2): 차가 서지 않게. 하한에서도 모자라면 예전대로 간다 */
+static int16_t hr_floor(void) { return (D.speed_cmd / 2 > P.min_speed) ? (int16_t)(D.speed_cmd / 2) : P.min_speed; }
+
+int16_t motor_hr_cmd(void)
+{
+    int16_t c = D.speed_cmd, lim = motor_hr.cap;
+    if ((lim >= c) || hr_off()) { return c; }
+    return lim;
+}
+
+/* 주행 단계 한 틱(motor_drive_step). 예측 = 저장 최고 rpm × 거른 전압 / 저장 전압(int32), 상한 = 예측 − 여유 */
+static void hr_tick(void)
+{
+    motor_hr_t *h = &motor_hr;
+    int16_t a = (D.add_speed_l >= 0) ? D.add_speed_l : (int16_t)(-D.add_speed_l), fl = hr_floor(), gd = param_get(P_GUIDE_DIST_MM);
+    int32_t x, m;
+
+    if ((h->top <= 0) || (h->vf <= 0)) { h->avail = 0; h->cap = 0x7FFF; return; }    /* 저장값·전압 없음: 기능 없음 */
+    /* 조향 봉우리는 줄 따라가기 중에만: 분기·정지·위험 감속·출발 정렬·GD 조향 고정의 일부러 건 조향은 넣지 않는다 */
+    if (D.flag_run && !D.flag_stopping && !D.risk_stop && !D.obs_on && (D.branch_start == 0) && !D.steer_hold && (D.start_align == 0)) {
+        if (a >= h->pk)       { h->pk = a; h->pkh = HR_PK_HOLD; }
+        else if (h->pkh > 0)  { h->pkh--; }
+        else                  { h->pk--; }
+    }
+    x = ((int32_t)h->top * h->vf) / ((int32_t)h->vbase * 256L);
+    h->avail = (int16_t)((x > 0x7FFE) ? 0x7FFE : x);
+    m = (int32_t)HR_UNITS * (int32_t)D.p_kp * 250L / ((gd > 0) ? gd : 250) + h->pk;   /* 조향 P = K_P × 편차 × 250 / GD(steer.c STEER_GUIDE_REF_MM) */
+    x -= (m > HR_MIN) ? m : HR_MIN;
+    if (x < fl) { x = fl; }
+    if (x < (int32_t)h->cap - HR_DHYS)      { h->cap = (int16_t)x; }   /* 내림은 바로(램프가 S커브·DCC 로 따라간다) */
+    else if (x > (int32_t)h->cap + HR_HYS)  { h->cap++; }              /* 올림은 틱당 1 rpm */
+}
+#endif
+
 void motor_reset(void)
 {
     uint16_t i, k;
@@ -116,6 +182,12 @@ void motor_reset(void)
     s_motor.spike = 0;
     s_tr.have = 0;
     s_lf.ok = 0;
+#if AGV_DEV_TESTS
+    {   /* 전원 투입: 저장값은 부팅이 motor_hr_base 로 다시 넣는다 */
+        static const motor_hr_t hr0 = { 0, 0, 0, 0x7FFF };
+        motor_hr = hr0;
+    }
+#endif
 }
 
 static int16_t dac_clamp(int16_t v) { return (v < 0) ? 0 : ((v > MOTOR_DAC_MAX) ? MOTOR_DAC_MAX : v); }
@@ -182,6 +254,9 @@ void motor_feedback_update(void)
         s_motor.hist[i][0] = D.rpm[i];
     }
     D.rpm_fit_sum = (int16_t)(D.rpm_flt[0] + D.rpm_flt[1]);
+#if AGV_DEV_TESTS
+    hr_volt();                  /* 조향 여유 확보 전압 거름: 매 틱, 서 있을 때도 */
+#endif
 }
 
 /* 지령은 바닥 속도 이상인데 한쪽 바퀴만 펄스가 끊기면 엔코더·바퀴 이상이다.
@@ -464,6 +539,9 @@ void motor_drive_step(void)
     }
 
     branch_run();
+#if AGV_DEV_TESTS
+    hr_tick();
+#endif
 
 #if AGV_START_ALIGN
     /* 출발 정렬 단계: 끝날 때까지 목표 = min(지령, 편차 상한 motor_align_cap). 지령은 그대로 두어 끝난 뒤 평소 S커브로 간다 */
@@ -476,6 +554,15 @@ void motor_drive_step(void)
             motor_velocity(D.cur_speed);
             return;
         }
+    }
+#endif
+#if AGV_DEV_TESTS
+    /* 조향 여유 확보: 출발 정렬과 같이 지령은 두고 목표만 낮춘다. 낮출 때도 S커브(DCC)로. 위험 감속·재가속도 motor_hr_cmd 를 쓴다 */
+    if ((motor_hr_cmd() < D.speed_cmd) && ((D.step == DRIVE_CRUISE) || (D.step == DRIVE_CHANGE_SPEED))) {
+        D.step = DRIVE_CHANGE_SPEED;
+        D.cur_speed = motor_scv_speed(motor_hr_cmd(), P.acc, P.dcc);
+        motor_velocity(D.cur_speed);
+        return;
     }
 #endif
     switch (D.step) {
@@ -498,7 +585,7 @@ void motor_drive_step(void)
     case DRIVE_RISK_STOP: {
         /* 지령이 더 낮으면 지령 그대로다. 위험 감속이 속도를 올리지 않고, 아래 풀림 조건(cur_speed <= speed_cmd)이 성립한다 */
         int16_t risk = (int16_t)((float)P.low_speed * 0.7f);
-        D.cur_speed = motor_scv_speed((risk < D.speed_cmd) ? risk : D.speed_cmd, GUIDE_RISK_ACC, GUIDE_RISK_DCC);
+        D.cur_speed = motor_scv_speed((risk < motor_hr_cmd()) ? risk : motor_hr_cmd(), GUIDE_RISK_ACC, GUIDE_RISK_DCC);
         motor_velocity(D.cur_speed);
         /* 선을 잃으면 위치가 0 이라 정렬로 보인다. 선이 보일 때만 센다(선 없이 재가속하지 않는다) */
         if ((D.cur_speed <= D.speed_cmd) && !D.guide_all_off
@@ -515,9 +602,9 @@ void motor_drive_step(void)
         break;
     }
     case DRIVE_RISK_RESUME:
-        D.cur_speed = motor_scv_speed(D.speed_cmd, GUIDE_RISK_ACC, GUIDE_RISK_DCC);
+        D.cur_speed = motor_scv_speed(motor_hr_cmd(), GUIDE_RISK_ACC, GUIDE_RISK_DCC);
         motor_velocity(D.cur_speed);
-        if (D.cur_speed == D.speed_cmd) {
+        if (D.cur_speed == motor_hr_cmd()) {
             D.risk_stop = 0;
             D.step = DRIVE_CRUISE;
         }
@@ -824,6 +911,12 @@ static void run_reset_branch(void)
 
     D.vin_out = 0;
     D.scv_accel = 0;
+#if AGV_DEV_TESTS
+    /* 조향 여유 확보: 주행이 끝나면(서서 주행 깃발이 다 내려감) 상한·조향 봉우리를 지운다. 다음 출발은 지금 전압으로 첫 틱에 다시 잡는다.
+     * 일시정지(장애물·PAUSE·교차 대기)는 flag_run 이 남아 여기 오지 않는다. 거른 전압은 서 있을 때도 돈다 */
+    motor_hr.cap = 0x7FFF;
+    motor_hr.pk = motor_hr.pkh = 0;
+#endif
     if (D.system_err || D.estop) {
         if (stop_reason() != STOP_REASON_EMERGENCY) { stop_begin_runtime(STOP_REASON_EMERGENCY); }
         stop_invalidate_paused();

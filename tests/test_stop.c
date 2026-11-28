@@ -471,7 +471,7 @@ static void test_smooth_resume(void)
 /* ---- 정지 지나침 표(인자 plan, 54차 조사). 바퀴 모형: 1 지령 1차 지연 τ 0.1 s(가감속 6000 rpm/s, 예전 모의와 같다),
  * 2 지령 → 바퀴 순수 지연 20 ms + 2차 22 Hz 감쇠비 0.45(실측 새 속도 루프), 3 토크 지령(DAC) → 바퀴 0.64 rpm/DAC, τ 10.7 ms,
  * 순수 지연 6.2 ms(앱 analysis/speedloop 맞춤 (가), 속도 PI 가 고리 안이라 TST 0·2 가 다르다). 1·2 는 TST 와 무관하다 */
-static struct { float x[2], xd[2], acc[2], tq[2]; int16_t cmd[2][3]; int pm; } s_pm;
+static struct { float x[2], xd[2], acc[2], tq[2], vmax; int16_t cmd[2][3]; int pm; } s_pm;
 
 static void pm_plant(void)
 {
@@ -491,6 +491,7 @@ static void pm_plant(void)
                 s_pm.x[i] += s_pm.xd[i] * 0.001f;
             }
             else { s_pm.x[i] += (0.64f * ((m < 6) ? s_pm.tq[i] : tq) - s_pm.x[i]) * (0.001f / 0.0107f); }
+            if ((s_pm.vmax > 0.0f) && (s_pm.x[i] > s_pm.vmax)) { s_pm.x[i] = s_pm.vmax; }   /* 전압 상한(조향 여유 확보 시험) */
             if (s_pm.x[i] < 0.0f) { s_pm.x[i] = 0.0f; s_pm.xd[i] = 0.0f; }
             if (s_pm.x[i] > 5.0f) {
                 s_pm.acc[i] += s_pm.x[i] * (12.0f / 60000.0f);
@@ -584,6 +585,77 @@ static void plan_table(void)
         }
     }
 }
+
+#if AGV_DEV_TESTS
+/* 조향 여유 확보(motor.h motor_hr, 개발 이미지만)와 정지. 바퀴 모형 1(지령 1차 0.1 s) + 최고 rpm vmax(0 = 없음, 저장값도 없음).
+ * vmax 가 있으면 저장 최고 2993 rpm·24.2 V, 지금 22.5 V(예측 2782). 31 m/min(2930 rpm) 순항 5 s 뒤
+ * kind 0 태그 정지 3000 펄스, 1 교차 대기 CID 40 cm(제동점까지 순항). 반환 지나침 mm.
+ * *cap 정지 직전 지령, *top 정지 중 최고 지령, *pul 간 펄스 */
+static float hs_stop(float vmax, int16_t off, int kind, int16_t *cap, int16_t *top, long *pul)
+{
+    long from;
+    int t;
+    setup(0);
+    motor_hr_off = off;
+    (void)param_set_ram(P_GEAR_RATIO, 60);          /* 94.5 rpm 당 1 m/min */
+    (void)param_set_ram(P_SPEED_HIGH, 31);
+    (void)param_set_ram(P_SPEED_LOW, 25);
+    D.p_kp = (float)param_gain(P_STEER_KP);
+    memset(&s_pm, 0, sizeof(s_pm));
+    s_pm.pm = 1;
+    s_pm.vmax = vmax;
+    if (vmax > 0.0f) { motor_hr_base(2993, 242); (void)param_set_ram(P_BAT_DV, 225); }
+    D.speed_cmd = D.vin_out = D.last_input = param_rpm(31);
+    s_pm.x[0] = s_pm.x[1] = (float)D.speed_cmd;
+    for (t = 0; t < 500; t++) { pm_tick(); }
+    *cap = D.last_input;
+    from = s_travel;
+    if (kind == 0) { D.stop_pulses = 3000; D.flag_stopping = 1; stop_request_tag(); }
+    else           { (void)param_set_ram(P_CROSS_IN_CM, 40); acs_cross_in(1); }
+    *top = 0;
+    for (t = 0; (t < 3000) && D.flag_run && !((stop_reason() == STOP_REASON_TRAFFIC) && (stop_phase() == STOP_PHASE_COMPLETE)); t++) {
+        pm_tick();
+        if (D.last_input > *top) { *top = D.last_input; }
+    }
+    for (t = 0; t < 30; t++) { pm_tick(); }
+    *pul = s_travel - from;
+    motor_hr_off = 0;
+    return travel_mm(from) - ((kind == 0) ? 3000.0f / P.one_length_pulse : 400.0f);
+}
+
+/* 포화가 없으면(저장값 없음) 정지가 기능 유무로 한 펄스·한 비트도 안 다르다. 포화(최고 2780 < 2930)면 켬은 낮춘 속도에서 서고 지나침이 포화 없는 정지와
+ * 허용 범위(3 mm) 안에서 같다(이 모형의 교차 대기 지나침은 포화 없이도 12 mm 다). 교차 대기 순항은 낮춘 속도 그대로
+ * (정지 계획이 낮춘 기준 속도 motor_hr_cmd 를 쓴다) */
+static void test_headroom_stop(void)
+{
+    for (int kind = 0; kind < 2; kind++) {
+        float o[2][2];
+        int16_t cap[2][2], top[2][2];
+        long pul[2][2];
+        for (int s = 0; s < 2; s++) {
+            for (int on = 0; on < 2; on++) {
+                o[s][on] = hs_stop(s ? 2780.0f : 0.0f, (int16_t)!on, kind, &cap[s][on], &top[s][on], &pul[s][on]);
+            }
+            printf("  여유 확보 %s %s: 끔 지나침 %.2f mm(지령 %d, 최고 %d), 켬 %.2f mm(지령 %d, 최고 %d)\n", kind ? "교차 대기" : "태그 정지",
+                   s ? "포화" : "포화 없음", o[s][0], cap[s][0], top[s][0], o[s][1], cap[s][1], top[s][1]);
+        }
+        assert((pul[0][0] == pul[0][1]) && (o[0][0] == o[0][1]) && (cap[0][1] == cap[0][0]) && (top[0][1] == top[0][0]));
+        assert((cap[1][0] == param_rpm(31)) && (cap[1][1] < 2700) && (top[1][1] <= cap[1][1]));
+        assert((fabsf(o[1][1] - o[0][1]) < STOP_DISTANCE_TOL_MM) && (fabsf(o[1][0] - o[0][0]) < STOP_DISTANCE_TOL_MM));
+        /* 바로 앞 포화·켬 판: 태그 정지로 주행이 끝나면 상한을 지운다(다음 출발 첫 틱에 지금 전압으로 다시 잡는다). 교차 대기는 일시정지라 남고,
+         * 허가 뒤 재개도 낮춘 기준 속도까지만 오른다 */
+        if (kind == 0) { assert(!D.flag_run && (motor_hr.cap == 0x7FFF) && (motor_hr_cmd() == D.speed_cmd)); }
+        else {
+            int16_t c1 = motor_hr.cap, vmx = 0;
+            assert(D.flag_run && (c1 < 2700) && (D.last_input == 0));
+            acs_cross_release(ACS_CROSS_IN);
+            for (int t = 0; t < 800; t++) { pm_tick(); if (D.last_input > vmx) { vmx = D.last_input; } }
+            printf("  여유 확보 교차 대기 재개: 기준 %d rpm(상한 %d, 최고 %d)\n", D.last_input, motor_hr_cmd(), vmx);
+            assert(D.flag_run && (D.last_input == motor_hr_cmd()) && (vmx <= c1 + 30) && (D.last_input > 2000));
+        }
+    }
+}
+#endif
 
 int main(int argc, char **argv)
 {
@@ -879,6 +951,9 @@ int main(int argc, char **argv)
     test_smooth_resume();
     test_stop_last();
     test_end_step();
+#if AGV_DEV_TESTS
+    test_headroom_stop();
+#endif
     puts("test_stop ok");
     return 0;
 }

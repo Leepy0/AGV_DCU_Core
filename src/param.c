@@ -44,7 +44,7 @@ int16_t param_digit(int16_t value, int16_t place)
 int16_t param_get(uint16_t idx)        { return (idx < P_COUNT) ? s_set[idx] : 0; }
 
 #if AGV_DEV_TESTS
-/* TST(param.h): 0 기본(현장 이미지와 같다), 1 새 조향 + 예전 속도 루프, 2 예전(53차 TST 0), 3 예전 조향 + 새 속도 루프, 4~8 긴 차 사행 시험, 10 회전 기록(제어는 0 과 같다) */
+/* TST(param.h): 0 기본(현장 이미지와 같다), 1 새 조향 + 예전 속도 루프, 2 예전(53차 TST 0), 3 예전 조향 + 새 속도 루프, 4~8 긴 차 사행 시험, 9 조향 여유 확보 끔, 10 회전 기록(제어는 0 과 같다) */
 int16_t param_tst_steer_old;
 int16_t param_tst_speed_old;
 int16_t param_tst;
@@ -356,7 +356,6 @@ static void after_load(void)
     D.p_kp = (float)param_gain(P_STEER_KP);
     D.p_ki = (float)param_gain(P_STEER_KI) * 0.1f;
 #if AGV_DEV_TESTS
-    if (s_set[P_DEV_TEST] == 9) { s_set[P_DEV_TEST] = 0; }     /* 9 는 아직 뜻이 없는 예약 번호: 저장돼 있어도 시험이 걸리지 않게 */
     param_tst_apply();
 #endif
     /* 특정 차종군은 자동 주행 모드를 강제하고 저장한다 (AGV_Type_Mode == 60) */

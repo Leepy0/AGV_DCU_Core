@@ -5,6 +5,7 @@
 #include <string.h>
 #include "agv/drive.h"
 #include "agv/guide.h"
+#include "agv/motor.h"
 #include "agv/param.h"
 #include "agv/run.h"
 
@@ -83,7 +84,7 @@ void steerlog_event(int16_t kind)
     e->hi = (uint16_t)(led >> 16);
     e->vin_out = D.vin_out;
     e->p_pi_out = (int16_t)D.p_pi_out;
-    e->tape_w = (int16_t)guide_tape_width();
+    e->tape_w = (kind == STEERLOG_EV_HR) ? motor_hr.avail : (int16_t)guide_tape_width();
     e->tick = (uint16_t)agv_steerlog.total;
 }
 
@@ -115,7 +116,7 @@ void steerlog_tick(void)
 {
     uint32_t p0 = run_pulses(0), p1 = run_pulses(1);
     steerlog_smp_t *s;
-    int16_t p, lim, at, step;
+    int16_t p, lim, at, step, hr;
     int16_t on = (int16_t)(D.guide_all_on != 0), off = (int16_t)(D.guide_all_off != 0);
     int16_t turn = (int16_t)(param_get(P_DEV_TEST) == STEERLOG_TST_TURN);
 
@@ -147,6 +148,11 @@ void steerlog_tick(void)
         step = (int16_t)(D.step - DRIVE_CHANGE_SPEED);
         if ((step < 0) || (step > 5)) { step = 7; }
         if (turn) { step = STEERLOG_STEP_TURN; }
+        else if ((hr = motor_hr_cmd()) < D.speed_cmd) {   /* 주행 기록: 조향 여유 확보가 기준 속도를 낮추는 중 */
+            if (step == 0) { step = STEERLOG_STEP_HR; }
+            if (agv_steerlog.cfg.turn_90 == 0) { steerlog_event(STEERLOG_EV_HR); }   /* 이번 주행에서 처음 낮출 때 한 번 */
+            if ((agv_steerlog.cfg.turn_90 == 0) || (hr < agv_steerlog.cfg.turn_90)) { agv_steerlog.cfg.turn_90 = hr; }   /* 주행 기록의 hr_cap */
+        }
         s->pf = (uint16_t)(((uint16_t)clip8(D.guide_pos) & 0xFFu) | ((uint16_t)step << 8)
                            | ((uint16_t)(D.guide_track & 3) << 11) | ((uint16_t)on << 13) | ((uint16_t)off << 14)
                            | ((uint16_t)curve_now() << 15));
