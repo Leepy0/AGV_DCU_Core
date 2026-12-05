@@ -47,7 +47,7 @@ static void ok_clear(void)
 }
 
 /* 값이 나쁘면 횟수·거리로 확정한다. 전부 꺼짐은 위치 0 으로 두고 거리로만 확정한다.
- * 'S'·형식 오류는 선 잃음이 아니다: 위치는 지난 값 그대로 */
+ * 'S'·형식 오류는 선 잃음이 아니다: 확정 전(최대 10번)만 위치를 지난 값 그대로 둔다. 확정하면 0(낡은 위치로 조향하며 서지 않게) */
 static void range_error(int16_t code, int16_t all_off)
 {
     if ((s_err_cnt >= COMM_ERR_LIMIT) || (run_rail_cut() > 2L * P.tag_pulse[6])) {
@@ -55,6 +55,7 @@ static void range_error(int16_t code, int16_t all_off)
         s_err_cnt = 0;
         run_rail_cut_clear();
         D.guide_all_on = D.guide_all_off = 0;
+        D.guide_pos = 0;
     }
     if (!all_off) { s_err_cnt++; }
     else          { D.guide_pos = 0; }

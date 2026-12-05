@@ -649,12 +649,12 @@ static void guide_frame_tick(const char *body, int corrupt)
     tick();
 }
 
-/* 나쁜 응답('S'·체크섬·형식)은 센서 폭·추적 상태를 덮지 않고, 'S'·형식 오류는 위치도 지난 값 그대로다.
- * 전부 꺼짐은 위치 0. 'S' 는 10번 넘게 이어지면 오류(횟수 그대로) */
+/* 나쁜 응답('S'·체크섬·형식)은 센서 폭·추적 상태를 덮지 않고, 'S'·형식 오류는 위치도 지난 값 그대로다(확정 전, 최대 10번).
+ * 전부 꺼짐은 위치 0. 'S' 는 10번 넘게 이어지거나 600 mm 를 가면 오류로 확정하고 그때부터 위치 0(낡은 위치로 조향하며 서지 않는다) */
 static void test_guide_bad_keep(void)
 {
     static const struct { const char *body; int corrupt; } bad[3] = { { "S", 0 }, { "a+051", 1 }, { "a+5x1", 0 } };
-    int i;
+    int i, k;
     boot();
     drive_up();
     run_scan(5);
@@ -669,9 +669,22 @@ static void test_guide_bad_keep(void)
     assert(D.guide_track == GUIDE_TRK_NORMAL);
     for (i = 0; (i < 20) && (D.stop_err == 0); i++) {
         guide_frame_tick("S", 0);
-        assert(D.guide_pos == 5);
+        assert(D.guide_pos == ((D.stop_err == 0) ? 5 : 0));
     }
     assert((D.stop_err == ERR_GUIDE_SENSOR) && (i == 11));
+    for (i = 0; i < 3; i++) {                       /* 확정 뒤 나쁜 응답도 0 그대로 */
+        guide_frame_tick("S", 0);
+        assert(D.guide_pos == 0);
+    }
+    boot();                                         /* 거리로 확정: 틱마다 130 mm */
+    drive_up();
+    guide_frame_tick("a+051", 0);
+    for (i = 0; (i < 20) && (D.stop_err == 0); i++) {
+        for (k = 0; k < (int)(130.0f * P.one_length_pulse); k++) { run_encoder(0, 20000); }
+        guide_frame_tick("S", 0);
+        assert(D.guide_pos == ((D.stop_err == 0) ? 5 : 0));
+    }
+    assert((D.stop_err == ERR_GUIDE_SENSOR) && (i < 10));
     boot();
     drive_up();
     guide_frame_tick("a+051", 0);
