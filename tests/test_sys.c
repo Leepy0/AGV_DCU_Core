@@ -1108,6 +1108,49 @@ static void test_stop_mid_pulse(void)
     printf("  stop mid pulse ok\n");
 }
 
+/* 위험 감속 중 일시정지(통합 흐름: stop_run 이 먼저 선다. motor_drive_step 의 장애물 가지에 닿지 않는다).
+ * k 0: 서기 전에 풀면 위험 감속 단계·표시를 이어 가고 편차가 돌아오면 재가속 뒤 정속. k 1: 다 서면 stop.c 가 표시를 내리고 평소 가속 */
+static void risk_scan(int pos, int n, int enc)
+{
+    while (n-- > 0) {
+        host_sci_t *b = &host.sci[HAL_SCI_B];
+        if (b->rx_pos == b->rx_len) { b->rx_len = b->rx_pos = 0; }
+        guide_reply(pos);
+        if (enc) { run_encoder(0, 20000); run_encoder(1, 20000); }
+        tick();
+    }
+}
+static void test_risk_pause(void)
+{
+    int k, i;
+    for (k = 0; k < 2; k++) {
+        boot();
+        drive_up();
+        run_scan(400);
+        risk_scan(12, 3, 1);
+        assert((D.risk_stop == 1) && (D.step == DRIVE_RISK_STOP));
+        D.pause_stop = 1;
+        risk_scan(12, 2, 1);
+        assert((stop_reason() == STOP_REASON_PAUSE) && (D.vin_out > 0) && (D.risk_stop == 1));
+        if (k) {
+            for (i = 0; (i < 600) && (stop_phase() != STOP_PHASE_COMPLETE); i++) { risk_scan(12, 1, 0); }
+            assert((stop_phase() == STOP_PHASE_COMPLETE) && (D.risk_stop == 0) && (D.vin_out == 0) && D.flag_run);
+        }
+        D.pause_stop = 0;
+        risk_scan(12, 1, 1);
+        assert((stop_phase() == STOP_PHASE_IDLE) && !D.obs_on && D.flag_run);
+        if (k) {
+            assert((D.risk_stop == 0) && (D.step == DRIVE_CHANGE_SPEED));
+        }
+        else {
+            assert((D.risk_stop == 1) && (D.step == DRIVE_RISK_STOP) && (D.vin_out > 0));
+            risk_scan(0, 300, 1);
+            assert((D.risk_stop == 0) && (D.step == DRIVE_CRUISE));
+        }
+    }
+    boot();
+    printf("  risk pause ok\n");
+}
 static void test_rfid_retry(void)
 {
     boot();
@@ -5519,6 +5562,7 @@ int main(void)
     test_tag_cond();
     test_compensate();
     test_stop_mid_pulse();
+    test_risk_pause();
     test_rfid_retry();
     test_cross();
     test_cross_out();

@@ -446,7 +446,7 @@ int main(void)
 
     /* 위험 감속·재가속 중 속도 지령(태그 속도·ACS·교차선 찾기: speed_cmd + DRIVE_CHANGE_SPEED)이 단계를 덮어도 편차가 돌아올 때까지
      * 위험 감속을 이어 가고 새 지령은 따른다. 편차 4~9단위(진입 10 아래, 재정렬 3 위)는 다시 들어가지 않으므로 덮이면 풀렸다.
-     * 장애물·일시정지는 위험 감속 표시를 내린다 */
+     * 일시정지·장애물 중 위험 감속 표시는 test_sys(정지 완료 때 stop.c 가 내린다) */
     setup();
     for (int i = 0; i < 5000 && D.step != DRIVE_CRUISE; i++) { motor_drive_step(); }
     D.guide_pos = 12;
@@ -470,14 +470,53 @@ int main(void)
     assert(D.step == DRIVE_RISK_RESUME && D.risk_stop);
     for (int i = 0; i < 2000 && D.step == DRIVE_RISK_RESUME; i++) { motor_drive_step(); }
     assert(D.step == DRIVE_CRUISE && D.risk_stop == 0 && D.vin_out == P.low_speed);
-    D.guide_pos = 12;
-    motor_drive_step();
-    assert(D.step == DRIVE_RISK_STOP && D.risk_stop == 1);
-    D.pause_stop = 1;
-    motor_drive_step();
-    assert(D.step == DRIVE_OBS_STOP && D.risk_stop == 0);
-    D.pause_stop = 0;
-    stop_reset();
+
+    /* 위험 감속(404)·재가속(405) 중 지령이 내려가면 위험 속도(LOS × 0.7) 아래는 평소 감속(DCC, DRIVE_CHANGE_SPEED 와 같다).
+     * 위험 감속률 60 은 위험 속도 위만. c 0·1 = DCC 20·40: 404 에서 위험 속도에 선 뒤, 405 재가속 중 지령을 LLOW 로.
+     * c 2·3: 404 에 든 틱에 지령을 LLOW 로(위험 속도까지 60 으로 닿고, 그 아래 DCC 로 다시 시작. 가속도가 틱당 60/8 = 7 넘게 뛰지 않는다).
+     * 고치기 전(늘 60): 위험 속도 아래 틱당 감속 최대 49(선 뒤, DCC 20) */
+    for (int c = 0; c < 4; c++) {
+        const int16_t risk = (int16_t)((float)P.low_speed * 0.7f);
+        int16_t dmax = 0, jmax = 0;
+        setup();
+        P.dcc = (int16_t)((c & 1) ? 40 : 20);
+        for (int i = 0; i < 5000 && D.step != DRIVE_CRUISE; i++) { motor_drive_step(); }
+        D.guide_pos = 12;
+        motor_drive_step();
+        assert(D.step == DRIVE_RISK_STOP);
+        if (c < 2) {
+            for (int i = 0; i < 2000; i++) { motor_drive_step(); }
+            assert(D.vin_out == risk);
+        }
+        D.speed_cmd = P.llow_speed;
+        D.step = DRIVE_CHANGE_SPEED;
+        for (int i = 0; i < 3000 && D.vin_out != D.speed_cmd; i++) {
+            int16_t v = D.vin_out, a = D.scv_accel;
+            motor_drive_step();
+            assert(D.step == DRIVE_RISK_STOP);
+            if ((D.vin_out < risk) && (v - D.vin_out > dmax)) { dmax = (int16_t)(v - D.vin_out); }
+            /* 목표(지령·위험 속도)에 닿는 틱은 S커브가 가속도를 0 으로 놓는다(평소 위험 감속도 위험 속도에서 -25~-35 → 0) */
+            if ((D.vin_out != D.speed_cmd) && (D.vin_out != risk) && (abs(D.scv_accel - a) > jmax)) { jmax = (int16_t)abs(D.scv_accel - a); }
+        }
+        printf("risk dcc %d %s: 위험 속도 아래 틱당 감속 최대 %d, 가속도 변화 최대 %d\n", P.dcc, (c < 2) ? "선 뒤" : "든 틱", dmax, jmax);
+        assert(D.vin_out == D.speed_cmd && jmax <= 7 && dmax <= P.dcc);
+        if (c < 2) {
+            D.speed_cmd = P.low_speed;                  /* 405: 재가속 중 지령을 낮춘다 */
+            D.guide_pos = 0;
+            for (int i = 0; i < 3000 && D.vin_out <= risk; i++) { motor_drive_step(); }
+            assert(D.step == DRIVE_RISK_RESUME && D.vin_out > risk);
+            D.speed_cmd = P.llow_speed;
+            D.step = DRIVE_CHANGE_SPEED;
+            dmax = 0;
+            for (int i = 0; i < 3000 && ((i == 0) || (D.step == DRIVE_RISK_RESUME)); i++) {
+                int16_t v = D.vin_out;
+                motor_drive_step();
+                if (v - D.vin_out > dmax) { dmax = (int16_t)(v - D.vin_out); }
+            }
+            printf("risk dcc %d 405: 틱당 감속 최대 %d\n", P.dcc, dmax);
+            assert(D.step == DRIVE_CRUISE && D.risk_stop == 0 && D.vin_out == P.llow_speed && dmax <= P.dcc);
+        }
+    }
 
 #if AGV_START_ALIGN
     /* 출발 정렬 단계: 속도 상한 = |위치| ≤ 3 LLOW, ≥ 10·선 없음 SPN, 사이는 곧게(늘 때는 2단위 늦게). 지령은 그대로, 위험 감속에 안 들어간다 */

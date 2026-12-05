@@ -476,10 +476,11 @@ void motor_drive_step(void)
         }
     }
 
+    /* 통합 흐름(motor_run)에서는 stop_run 이 같은 원인(stop_blocking_reason)으로 먼저 정지를 걸어 여기 오지 않는다.
+     * 위험 감속 표시는 정지 완료 때 stop.c 가 내리고, 완료 전에 풀리면 위험 단계를 이어 간다(test_sys risk pause) */
     if (obs_sensor || D.pause_stop || D.cross_in_on || D.cross_out_on || D.ext_sen_on) {
         D.obs_on = 1;
         D.step = DRIVE_OBS_STOP;
-        D.risk_stop = 0;           /* 위험 감속을 그친다. 다시 달릴 때 편차가 크면 다시 든다 */
         if (D.pause_stop) {
             D.action_err = ERR_PAUSE;
         }
@@ -563,9 +564,12 @@ void motor_drive_step(void)
         step_change_speed();
         break;
     case DRIVE_RISK_STOP: {
-        /* 지령이 더 낮으면 지령 그대로다. 위험 감속이 속도를 올리지 않고, 아래 풀림 조건(cur_speed <= speed_cmd)이 성립한다 */
-        int16_t risk = (int16_t)((float)P.low_speed * 0.7f);
-        D.cur_speed = motor_scv_speed((risk < motor_hr_cmd()) ? risk : motor_hr_cmd(), GUIDE_RISK_ACC, GUIDE_RISK_DCC);
+        /* 지령이 더 낮으면 지령 그대로다. 위험 감속이 속도를 올리지 않고, 아래 풀림 조건(cur_speed <= speed_cmd)이 성립한다.
+         * 위험 감속률(60)은 위험 속도까지만: 위에서는 위험 속도를 목표로 가속도를 풀며 닿고, 그 아래로 지령을 따라 더 내려가는 것은
+         * 평소 감속(DCC, 적재·공차, DRIVE_CHANGE_SPEED 와 같다). 지령 목표로 60 을 이어 가면 위험 속도 아래에서도 60 이 남았다 */
+        int16_t risk = (int16_t)((float)P.low_speed * 0.7f), hi = (int16_t)(D.vin_out > risk);
+        D.cur_speed = motor_scv_speed((hi || (risk < motor_hr_cmd())) ? risk : motor_hr_cmd(), GUIDE_RISK_ACC,
+                                      hi ? GUIDE_RISK_DCC : P.dcc);
         motor_velocity(D.cur_speed);
         /* 선을 잃으면 위치가 0 이라 정렬로 보인다. 선이 보일 때만 센다(선 없이 재가속하지 않는다) */
         if ((D.cur_speed <= D.speed_cmd) && !D.guide_all_off
@@ -582,8 +586,8 @@ void motor_drive_step(void)
         }
         break;
     }
-    case DRIVE_RISK_RESUME:
-        D.cur_speed = motor_scv_speed(motor_hr_cmd(), GUIDE_RISK_ACC, GUIDE_RISK_DCC);
+    case DRIVE_RISK_RESUME:     /* 재가속 중 지령이 내려가면 평소 감속(DCC) */
+        D.cur_speed = motor_scv_speed(motor_hr_cmd(), GUIDE_RISK_ACC, P.dcc);
         motor_velocity(D.cur_speed);
         if (D.cur_speed == motor_hr_cmd()) {
             D.risk_stop = 0;
