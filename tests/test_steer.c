@@ -44,6 +44,83 @@ static uint32_t fnv(uint32_t h, float v)
     return h;
 }
 
+#if AGV_DEV_TESTS
+/* TST 11·12 앞섬 보상 시험 줄. 마디마다 n 틱 동안 지난 틱 출력 s(보상 적분 입력, 틱 앞에 D.p_pi_out 로 넣는다)·위치 pos·조건 ev 를 건다.
+ * ev 0 평소, 1 장애물(적분 지움), 2 분기, 3 출발 정렬, 4 정지 중, 5 정지 제동, 6 GD 조향 고정, 7 후진, 8 회전(RUN_DRIVE 아님), 9 짧은 선 끊김.
+ * 계단 완화(틱당 50 rpm)가 출력 차를 가리지 않게 QUIRK_STEER_STEP 를 건다. 틱마다 출력·Kp·적분·D.p_err 를 slot 에 적는다 */
+typedef struct { int16_t n; float s; int16_t pos, ev; } lead_seg_t;
+#define LEAD_TICKS 600
+static float s_lo[2][LEAD_TICKS], s_lk[2][LEAD_TICKS], s_li[2][LEAD_TICKS];
+static int16_t s_le[2][LEAD_TICKS];
+
+static int16_t lead_run(int16_t slot, int16_t tst, int16_t raw, int16_t lg, const lead_seg_t *sg, int16_t nseg)
+{
+    int16_t i, k, t = 0;
+    s_tst = tst;
+    setup();
+    if (raw != 0) { assert((param_set_ram(P_DEV_TEST, raw) == 0) && (param_tst == raw)); }   /* 지운 4~8 을 RAM 에 바로(저장·부팅은 0) */
+    (void)param_set(P_LEGACY_QUIRKS, (int16_t)(QUIRK_STEER_STEP | lg));
+    D.vin_out = D.v_cmd = D.last_input = P.target_speed;
+    for (i = 0; i < nseg; i++) {
+        for (k = 0; k < sg[i].n; k++, t++) {
+            const int16_t ev = sg[i].ev;
+            assert(t < LEAD_TICKS);
+            D.obs_on = (int16_t)(ev == 1);
+            D.branch_start = (int16_t)(ev == 2);
+            D.start_align = (int16_t)(ev == 3);
+            D.flag_stopping = (int16_t)(ev == 4);
+            if ((ev == 5) && !stop_is_braking())      { stop_begin_runtime(STOP_REASON_COMMAND); }
+            else if ((ev != 5) && stop_is_braking()) { stop_clear(); D.vin_out = P.target_speed; }
+            D.steer_hold = (int16_t)(ev == 6);
+            D.backward = (int16_t)(ev == 7);
+            D.control = (int16_t)((ev == 8) ? RUN_TURN : RUN_DRIVE);
+            D.guide_all_off = (int16_t)(ev == 9);
+            D.p_pi_out = sg[i].s;
+            D.guide_pos = sg[i].pos;
+            steer_run(1);
+            assert(stop_is_braking() == (ev == 5));
+            s_lo[slot][t] = D.p_pi_out;
+            s_lk[slot][t] = D.p_kp;
+            s_li[slot][t] = steer_i_out();
+            s_le[slot][t] = D.p_err;
+        }
+    }
+    return t;
+}
+
+/* 보상 기대값을 사양대로 따로 계산해 slot 1(보상) − slot 0(TST 0) 출력 차와 맞춘다. x += (κ·s − x/Tw)·dt, x ±0.5 rad,
+ * u = 묶음(−La·x/단위, ±3단위), 편차 3 → 6 에서 0 으로, 차 = Kp·geom·u. κ = 2 × (모터 1 rpm 당 바퀴 mm/s = π·지름/기어/60) / 휠 간격 mm.
+ * 첫 틱(적분 지움)은 x = 0, 짧은 선 끊김은 x 그대로·차 0. Kp·적분·D.p_err 는 같아야 한다. last 에 마지막 틱 차 */
+static void lead_check(int16_t n, float la, float tw, float dt, const lead_seg_t *sg, int16_t nseg, float *last)
+{
+    const float kap = 2.0f * (3.14159265f * (float)param_get(P_WHEEL_DIA_MM) / (float)param_get(P_GEAR_RATIO) / 60.0f)
+                    / ((float)param_get(P_WHEEL_BASE_MM) * 10.0f);
+    const float geom = 250.0f / P.guide_dist_mm;
+    float x = 0.0f;
+    int16_t i, k, t = 0;
+    for (i = 0; i < nseg; i++) {
+        for (k = 0; k < sg[i].n; k++, t++) {
+            const int16_t dev = (sg[i].pos >= 0) ? sg[i].pos : (int16_t)(-sg[i].pos);
+            const float d = s_lo[1][t] - s_lo[0][t];
+            float u = 0.0f;
+            if ((t > 0) && (sg[i].ev != 9)) {
+                x += (kap * sg[i].s - x / tw) * dt;
+                if (x > 0.5f) { x = 0.5f; } else if (x < -0.5f) { x = -0.5f; }
+                u = -la * x / (6.89f / 2.0f);
+                if (u > 3.0f) { u = 3.0f; } else if (u < -3.0f) { u = -3.0f; }
+                u = (dev >= 6) ? 0.0f : ((dev > 3) ? (u * (float)(6 - dev) / 3.0f) : u);
+                assert((near0(s_lo[0][t]) < 1400.0f) && (near0(s_lo[1][t]) < 1400.0f));   /* 출력 한계에 안 닿는다 */
+            }
+            u *= s_lk[0][t] * geom;
+            assert(near0(d - u) < 0.02f + 1e-4f * near0(u));
+            assert((s_lk[1][t] == s_lk[0][t]) && (s_li[1][t] == s_li[0][t]) && (s_le[1][t] == s_le[0][t]));
+            *last = d;
+        }
+    }
+    assert(t == n);
+}
+#endif
+
 int main(void)
 {
 #if AGV_DEV_TESTS   /* 37차 자동 이득(K_P·K_I 0)은 TST 2 에만 있다(54차부터 0 = 권장값) */
@@ -726,6 +803,67 @@ int main(void)
       }
       (void)param_set(P_STEER_KI, 0);
       printf("  속도 비례 적분 C ok\n"); }
+
+    /* TST 11·12 앞섬 보상(v0.68.0): 비례항 입력에만 더한다. 같은 입력으로 TST 0 과 나란히 돌려 출력 차를 사양 계산(lead_check)과 맞춘다 */
+    { static const lead_seg_t sa[] = { { 1, 0.0f, 0, 0 }, { 80, 10.0f, 2, 0 }, { 120, -10.0f, 2, 0 } };                /* 부호·크기 */
+      static const lead_seg_t sb[] = { { 1, 0.0f, 0, 0 }, { 300, 1500.0f, 0, 0 }, { 150, -1500.0f, 0, 0 } };            /* ±3단위, x ±0.5 rad */
+      static const lead_seg_t sc[] = { { 1, 0.0f, 0, 0 }, { 100, 10.0f, 0, 0 }, { 1, 10.0f, 3, 0 }, { 1, 10.0f, 4, 0 }, { 1, 10.0f, 5, 0 },
+                                       { 1, 10.0f, -5, 0 }, { 1, 10.0f, -4, 0 }, { 50, 10.0f, 7, 0 }, { 1, 10.0f, -6, 0 }, { 20, 0.0f, 0, 0 } };
+      static const lead_seg_t sd[] = { { 1, 0.0f, 0, 0 }, { 100, 10.0f, 0, 0 }, { 3, 1500.0f, 0, 9 }, { 20, 0.0f, 0, 0 } };   /* 짧은 선 끊김 */
+      static const int16_t off[7] = { 9, 10, 4, 5, 6, 7, 8 };
+      float last = 0.0f, geom;
+      int16_t n, k, t, ev;
+      /* 부호: 출력 + 가 쌓이면(x > 0) 보상은 − 쪽, 거꾸로 쌓이면 + 쪽. 10 ms·20 ms(dt 0.02), TST 12 는 La 0.6 m */
+      for (k = 0; k < 3; k++) {
+          const int16_t lg = (int16_t)((k == 1) ? QUIRK_STEER_20MS : 0), tst = (int16_t)((k == 2) ? 12 : 11);
+          n = lead_run(0, 0, 0, lg, sa, 3);
+          (void)lead_run(1, tst, 0, lg, sa, 3);
+          lead_check(n, (k == 2) ? 600.0f : 900.0f, 1.5f, (k == 1) ? 0.02f : 0.01f, sa, 3, &last);
+          assert((s_lo[1][40] - s_lo[0][40] < -5.0f) && (last > 5.0f));
+      }
+      /* ±3단위 묶음과 x ±0.5 rad 묶음(안 묶으면 반대로 돌아서는 데 훨씬 오래 걸린다) */
+      n = lead_run(0, 0, 0, 0, sb, 3);
+      (void)lead_run(1, 11, 0, 0, sb, 3);
+      lead_check(n, 900.0f, 1.5f, 0.01f, sb, 3, &last);
+      geom = 250.0f / P.guide_dist_mm;
+      assert(near0((s_lo[1][200] - s_lo[0][200]) + 3.0f * s_lk[0][200] * geom) < 0.02f);
+      assert(near0((s_lo[1][n - 1] - s_lo[0][n - 1]) - 3.0f * s_lk[0][n - 1] * geom) < 0.02f);
+      /* 편차 3 까지 다 쓰고 6 에서 0. 6 이상에서도 x 는 쌓는다 */
+      n = lead_run(0, 0, 0, 0, sc, 10);
+      (void)lead_run(1, 11, 0, 0, sc, 10);
+      lead_check(n, 900.0f, 1.5f, 0.01f, sc, 10, &last);
+      for (t = 101; t < 106; t++) { assert(s_lo[1][t] - s_lo[0][t] < -5.0f); }
+      for (t = 106; t < 157; t++) { assert(s_lo[1][t] == s_lo[0][t]); }
+      /* 짧은 선 끊김: x 를 지우지도 쌓지도 않는다 */
+      n = lead_run(0, 0, 0, 0, sd, 4);
+      (void)lead_run(1, 11, 0, 0, sd, 4);
+      lead_check(n, 900.0f, 1.5f, 0.01f, sd, 4, &last);
+      assert(s_lo[1][104] - s_lo[0][104] < -5.0f);
+      /* 지우는 조건: 조건 한 틱 뒤 입력 0 이면 보상 0(x = 0). 조건 없으면(ev 0) 남은 x 가 보상을 낸다 */
+      for (ev = 0; ev <= 8; ev++) {
+          const lead_seg_t se[4] = { { 1, 0.0f, 0, 0 }, { 100, 10.0f, 0, 0 }, { 1, 10.0f, 0, ev }, { 3, 0.0f, 0, 0 } };
+          n = lead_run(0, 0, 0, 0, se, 4);
+          (void)lead_run(1, 11, 0, 0, se, 4);
+          for (t = 102; t < n; t++) {
+              if (ev == 0) { assert(s_lo[1][t] - s_lo[0][t] < -5.0f); }
+              else         { assert(s_lo[1][t] == s_lo[0][t]); }
+          }
+      }
+      /* 조건이 이어지는 동안 내내 보상 없음(후진은 모의로 부호를 확인 못 해 끈다) */
+      for (ev = 1; ev <= 8; ev++) {
+          const lead_seg_t sf[2] = { { 1, 0.0f, 0, ev }, { 100, 10.0f, 2, ev } };
+          n = lead_run(0, 0, 0, 0, sf, 2);
+          (void)lead_run(1, 11, 0, 0, sf, 2);
+          for (t = 0; t < n; t++) { assert(s_lo[1][t] == s_lo[0][t]); }
+      }
+      /* TST 0·9·10 과 지운 4~8(RAM 에 바로 넣어도)은 보상이 없다: TST 0 과 한 비트까지 같다 */
+      n = lead_run(0, 0, 0, 0, sb, 3);
+      for (k = 0; k < 7; k++) {
+          (void)lead_run(1, (int16_t)((off[k] >= 9) ? off[k] : 0), (int16_t)((off[k] >= 9) ? 0 : off[k]), 0, sb, 3);
+          for (t = 0; t < n; t++) { assert((s_lo[1][t] == s_lo[0][t]) && (s_li[1][t] == s_li[0][t]) && (s_le[1][t] == s_le[0][t])); }
+      }
+      (void)param_set(P_LEGACY_QUIRKS, 0);
+      printf("  앞섬 보상 TST 11·12 ok\n"); }
 
     s_tst = 2;
 #endif
