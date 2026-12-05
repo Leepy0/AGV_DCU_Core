@@ -630,6 +630,54 @@ static void test_guide_lost_distance(void)
     printf("  257 distance ok\n");
 }
 
+/* 가이드 응답 한 개(body = 종류부터 BCC 앞까지)와 스캔 한 번. corrupt = BCC 틀림 */
+static void guide_frame_tick(const char *body, int corrupt)
+{
+    host_sci_t *b = &host.sci[HAL_SCI_B];
+    int k, s = 0, n = (int)strlen(body);
+    b->rx_len = b->rx_pos = 0;
+    b->rx[b->rx_len++] = 2;
+    for (k = 0; k < n; k++) { b->rx[b->rx_len++] = (uint16_t)body[k]; s += body[k]; }
+    s = (s + corrupt) & 0xF;
+    b->rx[b->rx_len++] = (uint16_t)((s < 10) ? ('0' + s) : ('a' + s - 10));
+    b->rx[b->rx_len++] = 3;
+    run_encoder(0, 20000);
+    run_encoder(1, 20000);
+    tick();
+}
+
+/* 나쁜 응답('S'·체크섬·형식)은 센서 폭·추적 상태를 덮지 않고, 'S'·형식 오류는 위치도 지난 값 그대로다.
+ * 전부 꺼짐은 위치 0. 'S' 는 10번 넘게 이어지면 오류(횟수 그대로) */
+static void test_guide_bad_keep(void)
+{
+    static const struct { const char *body; int corrupt; } bad[3] = { { "S", 0 }, { "a+051", 1 }, { "a+5x1", 0 } };
+    int i;
+    boot();
+    drive_up();
+    run_scan(5);
+    guide_frame_tick("a+051", 0);                   /* 넓은 센서 위치 +5 */
+    assert((D.guide_wide == 1) && (D.guide_pos == 5) && (D.stop_err == 0));
+    for (i = 0; i < 3; i++) {
+        D.guide_track = GUIDE_TRK_EDGE;
+        guide_frame_tick(bad[i].body, bad[i].corrupt);
+        assert((D.guide_wide == 1) && (D.guide_track == GUIDE_TRK_EDGE) && (D.guide_pos == 5));
+    }
+    guide_frame_tick("a+051", 0);
+    assert(D.guide_track == GUIDE_TRK_NORMAL);
+    for (i = 0; (i < 20) && (D.stop_err == 0); i++) {
+        guide_frame_tick("S", 0);
+        assert(D.guide_pos == 5);
+    }
+    assert((D.stop_err == ERR_GUIDE_SENSOR) && (i == 11));
+    boot();
+    drive_up();
+    guide_frame_tick("a+051", 0);
+    guide_frame_tick("a+331", 0);                   /* 넓은 센서 전부 꺼짐 */
+    assert(D.guide_all_off && (D.guide_pos == 0));
+    boot();
+    printf("  guide bad keep ok\n");
+}
+
 static void test_sensor_switch(void)
 {
     guide_rx_t rx;
@@ -5446,6 +5494,7 @@ int main(void)
     test_ready_timeout();
     test_guide_dropout();
     test_guide_lost_distance();
+    test_guide_bad_keep();
     test_sensor_switch();
     test_estop();
     test_bumper();

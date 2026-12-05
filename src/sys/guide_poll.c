@@ -46,7 +46,8 @@ static void ok_clear(void)
     D.guide_all_on = D.guide_all_off = 0;
 }
 
-/* 값이 나쁘면 위치 0 으로 두고 횟수·거리로 확정한다. 전부 꺼짐은 거리로만 확정한다 */
+/* 값이 나쁘면 횟수·거리로 확정한다. 전부 꺼짐은 위치 0 으로 두고 거리로만 확정한다.
+ * 'S'·형식 오류는 선 잃음이 아니다: 위치는 지난 값 그대로 */
 static void range_error(int16_t code, int16_t all_off)
 {
     if ((s_err_cnt >= COMM_ERR_LIMIT) || (run_rail_cut() > 2L * P.tag_pulse[6])) {
@@ -56,7 +57,7 @@ static void range_error(int16_t code, int16_t all_off)
         D.guide_all_on = D.guide_all_off = 0;
     }
     if (!all_off) { s_err_cnt++; }
-    D.guide_pos = 0;
+    else          { D.guide_pos = 0; }
 }
 
 static void apply_status(int16_t status, int16_t pos)
@@ -134,8 +135,11 @@ static void on_rx(const guide_rx_t *rx)
     int a_pair_only = (rx->kind == GUIDE_RX_POSITION) && guide_source_led();
     guide_out_t out;
 
-    D.guide_wide = rx->wide;
-    if ((rx->kind != GUIDE_RX_LED) && !a_pair_only) { D.guide_track = GUIDE_TRK_NORMAL; }
+    /* 나쁜 응답('S'·체크섬·형식)은 센서 폭·추적 상태를 덮지 않는다(폭은 그 응답에 없다) */
+    if ((rx->kind == GUIDE_RX_POSITION) || (rx->kind == GUIDE_RX_LED)) {
+        D.guide_wide = rx->wide;
+        if ((rx->kind == GUIDE_RX_POSITION) && !a_pair_only) { D.guide_track = GUIDE_TRK_NORMAL; }
+    }
     /* 정렬 회전 중 'S' 같은 응답은 오류로 세지 않는다. 라인이 없으면 회전이 258 로 끝난다 */
     if (D.tape_align && D.flag_turn) {
         if (rx->kind == GUIDE_RX_LED) { on_turn_led(rx); }
