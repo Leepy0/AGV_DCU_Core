@@ -501,8 +501,9 @@ void motor_drive_step(void)
     if ((D.action_err == ERR_OBSTACLE) && D.pause_stop) { D.action_err = ERR_CROSS_WAIT; }
 
     /* 위험 감속(risk_stop 1)·재가속(2) 중 속도 지령(태그·ACS·교차선 찾기 등)이 단계를 DRIVE_CHANGE_SPEED 로
-     * 덮었으면 그 위험 단계로 되돌린다. 새 지령은 위험 단계가 목표(motor_hr_cmd)로 따른다 */
-    if (D.risk_stop && (D.step < DRIVE_RISK_STOP)) { D.step = (int16_t)(DRIVE_RISK_STOP - 1 + D.risk_stop); }
+     * 덮었으면 그 위험 단계로 되돌린다. 새 지령은 위험 단계가 목표(motor_hr_cmd)로 따른다.
+     * 되돌리는 대상은 DRIVE_CHANGE_SPEED·DRIVE_CRUISE 뿐: 위 가지가 건 DRIVE_OBS_STOP 은 덮지 않는다 */
+    if (D.risk_stop && (D.step < DRIVE_OBS_STOP)) { D.step = (int16_t)(DRIVE_RISK_STOP - 1 + D.risk_stop); }
 
     if (!D.obs_on && !D.flag_stopping
         && ((D.step == DRIVE_CRUISE) || (D.step == DRIVE_CHANGE_SPEED) || (D.step == DRIVE_RISK_RESUME))) {

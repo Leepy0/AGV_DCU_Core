@@ -518,6 +518,16 @@ int main(void)
         }
     }
 
+    /* 장애물·일시정지 가지가 건 정지 단계(DRIVE_OBS_STOP)는 위험 단계 되돌림이 덮지 않는다(risk_stop 1·2 모두) */
+    for (int r = 1; r <= 2; r++) {
+        setup();
+        for (int i = 0; i < 5000 && D.step != DRIVE_CRUISE; i++) { motor_drive_step(); }
+        D.risk_stop = (int16_t)r;
+        D.pause_stop = 1;
+        motor_drive_step();
+        assert(D.step == DRIVE_OBS_STOP && D.action_err == ERR_PAUSE);
+    }
+
 #if AGV_START_ALIGN
     /* 출발 정렬 단계: 속도 상한 = |위치| ≤ 3 LLOW, ≥ 10·선 없음 SPN, 사이는 곧게(늘 때는 2단위 늦게). 지령은 그대로, 위험 감속에 안 들어간다 */
     {
