@@ -487,6 +487,26 @@ int main(void)
       }
       (void)param_set(P_LEGACY_QUIRKS, 0); }
 
+    /* 분기 중에는 고정 편이 지령(오차 = p_cmd)을 적분에 쌓지 않는다: 출력이 비례항 그대로 */
+    { int k;
+      float o1;
+      setup();
+      D.vin_out = D.v_cmd = P.target_speed;
+      steer_run(1);
+      D.branch_start = 1;
+      D.p_cmd = 3;
+      steer_run(1);
+      o1 = D.p_pi_out;
+      assert(o1 > 100.0f);
+      for (k = 0; k < 100; k++) {
+          steer_run(1);
+          assert(D.p_pi_out == o1);
+      }
+#if AGV_DEV_TESTS
+      assert(steer_i_out() == 0.0f);
+#endif
+    }
+
     /* 휠 간격은 조향 이득에 곱하지 않는다(v0.57.0): 60·80·122 cm 모두 같은 출력이다. LG 64(예전 휠 간격 스위치 비트)도 무시한다.
      * 편차 10단위(출력 변화 묶음 밖)에 지령을 9 옮겨 오차 1단위만 본다 */
     { static const int16_t ww[] = { 60, 80, 122, 122 };
