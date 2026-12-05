@@ -567,9 +567,12 @@ void motor_drive_step(void)
         /* 지령이 더 낮으면 지령 그대로다. 위험 감속이 속도를 올리지 않고, 아래 풀림 조건(cur_speed <= speed_cmd)이 성립한다.
          * 위험 감속률(60)은 위험 속도까지만: 위에서는 위험 속도를 목표로 가속도를 풀며 닿고, 그 아래로 지령을 따라 더 내려가는 것은
          * 평소 감속(DCC, 적재·공차, DRIVE_CHANGE_SPEED 와 같다). 지령 목표로 60 을 이어 가면 위험 속도 아래에서도 60 이 남았다 */
-        int16_t risk = (int16_t)((float)P.low_speed * 0.7f), hi = (int16_t)(D.vin_out > risk);
-        D.cur_speed = motor_scv_speed((hi || (risk < motor_hr_cmd())) ? risk : motor_hr_cmd(), GUIDE_RISK_ACC,
-                                      hi ? GUIDE_RISK_DCC : P.dcc);
+        int16_t risk = (int16_t)((float)P.low_speed * 0.7f), cmd = motor_hr_cmd(), dcc = GUIDE_RISK_DCC;
+        if (D.vin_out <= risk) {
+            dcc = P.dcc;
+            if (cmd < risk) { risk = cmd; }
+        }
+        D.cur_speed = motor_scv_speed(risk, GUIDE_RISK_ACC, dcc);
         motor_velocity(D.cur_speed);
         /* 선을 잃으면 위치가 0 이라 정렬로 보인다. 선이 보일 때만 센다(선 없이 재가속하지 않는다) */
         if ((D.cur_speed <= D.speed_cmd) && !D.guide_all_off

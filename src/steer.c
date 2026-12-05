@@ -275,6 +275,7 @@ void steer_run(int16_t tuning_type)
     float   r = sched_ratio(v_abs);
     int16_t curve_now = curve_detected() ? 1 : 0;
     int16_t clear_integral, hold;
+    int16_t smooth = !param_quirk(QUIRK_STEER_STEP);     /* 예전 조향은 계단 완화·적분 감쇠·짧은 끊김 동결이 없다 */
     float   sen, pos;
     /* 10 ms 조향: 칼만 dt 와 적분 이득을 주기에 맞춘다 */
     int16_t fast = !param_quirk(QUIRK_STEER_20MS);
@@ -300,13 +301,13 @@ void steer_run(int16_t tuning_type)
      * 새 조향만: 예전 조향(QUIRK_STEER_STEP, 개발 이미지 TST 2·3)은 첫 틱부터 지운다 */
     hold = 0;
     if (!D.guide_all_off) { s_steer.off = 0; }
-    else if ((s_steer.off < 5) && !param_quirk(QUIRK_STEER_STEP) && !param_tst_steer_old) {
+    else if ((s_steer.off < 5) && smooth && !param_tst_steer_old) {
         hold = 1;
         s_steer.off = (int16_t)(s_steer.off + 2 - fast);
     }
 
     /* 조향 기준이나 운전 상태가 바뀌면 적분 기억을 지운다. 위험 감속 중 지우는 것은 예전 조향만 */
-    clear_integral = (D.risk_stop && param_quirk(QUIRK_STEER_STEP)) || (D.obs_on && !stop_is_braking()) || (v_abs <= 0)
+    clear_integral = (D.risk_stop && !smooth) ||(D.obs_on && !stop_is_braking()) || (v_abs <= 0)
                   || (D.guide_all_off && !hold) || D.guide_all_on
                   || (s_steer.prev_control != D.control) || (s_steer.prev_branch != D.branch_start)
                   || (s_steer.prev_p_cmd != D.p_cmd) || (s_steer.prev_backward != D.backward);
@@ -333,7 +334,6 @@ void steer_run(int16_t tuning_type)
 
     if (D.control == RUN_DRIVE) {
         int16_t limit, dev = (D.guide_pos >= 0) ? D.guide_pos : (int16_t)(-D.guide_pos);
-        int16_t smooth = !param_quirk(QUIRK_STEER_STEP);     /* 예전 조향은 계단 완화·적분 감쇠가 없다 */
         float p_out, i_candidate, rate_ff, unsat, out;
         /* 센서가 회전 중심에서 멀수록 같은 방향 오차에 위치가 크게 변한다. 기준 거리 250 mm 로 맞춘다 */
         float geom = (P.guide_dist_mm > 0.0f) ? (STEER_GUIDE_REF_MM / P.guide_dist_mm) : 1.0f;
