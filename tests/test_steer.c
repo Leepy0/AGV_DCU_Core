@@ -52,6 +52,7 @@ typedef struct { int16_t n; float s; int16_t pos, ev; } lead_seg_t;
 #define LEAD_TICKS 600
 static float s_lo[2][LEAD_TICKS], s_lk[2][LEAD_TICKS], s_li[2][LEAD_TICKS];
 static int16_t s_le[2][LEAD_TICKS];
+static int16_t s_lead_new;    /* 1 = 새 조향(QUIRK_STEER_STEP 안 검): 짧은 선 끊김 동결은 새 조향에만 있다. 출력 차가 계단 완화에 안 걸리게 작게 */
 
 static int16_t lead_run(int16_t slot, int16_t tst, int16_t raw, int16_t lg, const lead_seg_t *sg, int16_t nseg)
 {
@@ -59,7 +60,7 @@ static int16_t lead_run(int16_t slot, int16_t tst, int16_t raw, int16_t lg, cons
     s_tst = tst;
     setup();
     if (raw != 0) { assert((param_set_ram(P_DEV_TEST, raw) == 0) && (param_tst == 0)); }   /* 지운 4~8 은 RAM 에 바로 넣어도 0 */
-    (void)param_set(P_LEGACY_QUIRKS, (int16_t)(QUIRK_STEER_STEP | lg));
+    (void)param_set(P_LEGACY_QUIRKS, (int16_t)((s_lead_new ? 0 : QUIRK_STEER_STEP) | lg));
     D.vin_out = D.v_cmd = D.last_input = P.target_speed;
     for (i = 0; i < nseg; i++) {
         for (k = 0; k < sg[i].n; k++, t++) {
@@ -535,16 +536,20 @@ int main(void)
     (void)param_set(P_OPT_FLAGS, 0);
 
     /* 짧은 선 끊김: 줄 따라가기 중 선 없음 처음 50 ms(10 ms 조향 5번, 20 ms 조향 3번)는 적분·출력을 그대로 둔다(위치 0 을 비례항에 넣지 않는다).
-     * 그 뒤와 다른 지움 조건(지령 편이 바뀜)은 예전처럼 지운다. c 2 = 지령 편이 바뀜 */
+     * 그 뒤와 다른 지움 조건(지령 편이 바뀜)은 예전처럼 지운다. c 2 = 지령 편이 바뀜.
+     * 새 조향에서만: 예전 조향(c 3 레거시 QUIRK_STEER_STEP, c 4 개발 이미지 TST 2)은 첫 틱부터 지운다(v0.67.0 과 같다) */
     { int k, c;
-      for (c = 0; c < 3; c++) {
-          int n = (c == 1) ? 3 : 5;
+      for (c = 0; c < (AGV_DEV_TESTS ? 5 : 4); c++) {
+          int n = (c == 1) ? 3 : ((c >= 3) ? 0 : 5);
           float o0;
           int16_t l0;
+#if AGV_DEV_TESTS
+          s_tst = (int16_t)((c == 4) ? 2 : 0);
+#endif
           setup();
-          (void)param_set(P_LEGACY_QUIRKS, (c == 1) ? QUIRK_STEER_20MS : 0);
+          (void)param_set(P_LEGACY_QUIRKS, (c == 1) ? QUIRK_STEER_20MS : ((c == 3) ? QUIRK_STEER_STEP : 0));
           D.vin_out = D.v_cmd = P.target_speed;
-          D.guide_pos = 3;
+          D.guide_pos = (int16_t)((c == 3) ? 8 : 3);    /* 레거시는 불감대가 있다 */
           for (k = 0; k < 200; k++) { steer_run(1); }
           o0 = D.p_pi_out;
           l0 = D.add_speed_l;
@@ -562,6 +567,9 @@ int main(void)
           assert(steer_i_out() == 0.0f);
 #endif
       }
+#if AGV_DEV_TESTS
+      s_tst = 2;
+#endif
       (void)param_set(P_LEGACY_QUIRKS, 0); }
 
     /* 분기 중에는 고정 편이 지령(오차 = p_cmd)을 적분에 쌓지 않는다: 출력이 비례항 그대로 */
@@ -809,7 +817,7 @@ int main(void)
       static const lead_seg_t sb[] = { { 1, 0.0f, 0, 0 }, { 300, 1500.0f, 0, 0 }, { 150, -1500.0f, 0, 0 } };            /* ±3단위, x ±0.5 rad */
       static const lead_seg_t sc[] = { { 1, 0.0f, 0, 0 }, { 100, 10.0f, 0, 0 }, { 1, 10.0f, 3, 0 }, { 1, 10.0f, 4, 0 }, { 1, 10.0f, 5, 0 },
                                        { 1, 10.0f, -5, 0 }, { 1, 10.0f, -4, 0 }, { 50, 10.0f, 7, 0 }, { 1, 10.0f, -6, 0 }, { 20, 0.0f, 0, 0 } };
-      static const lead_seg_t sd[] = { { 1, 0.0f, 0, 0 }, { 100, 10.0f, 0, 0 }, { 3, 1500.0f, 0, 9 }, { 20, 0.0f, 0, 0 } };   /* 짧은 선 끊김 */
+      static const lead_seg_t sd[] = { { 1, 0.0f, 0, 0 }, { 100, 2.0f, 0, 0 }, { 3, 1500.0f, 0, 9 }, { 20, 0.0f, 0, 0 } };    /* 짧은 선 끊김(새 조향) */
       static const int16_t off[7] = { 9, 10, 4, 5, 6, 7, 8 };
       float last = 0.0f, geom;
       int16_t n, k, t, ev;
@@ -834,11 +842,13 @@ int main(void)
       lead_check(n, 900.0f, 1.5f, 0.01f, sc, 10, &last);
       for (t = 101; t < 106; t++) { assert(s_lo[1][t] - s_lo[0][t] < -5.0f); }
       for (t = 106; t < 157; t++) { assert(s_lo[1][t] == s_lo[0][t]); }
-      /* 짧은 선 끊김: x 를 지우지도 쌓지도 않는다 */
+      /* 짧은 선 끊김(새 조향만 동결): x 를 지우지도 쌓지도 않는다 */
+      s_lead_new = 1;
       n = lead_run(0, 0, 0, 0, sd, 4);
       (void)lead_run(1, 11, 0, 0, sd, 4);
       lead_check(n, 900.0f, 1.5f, 0.01f, sd, 4, &last);
       assert(s_lo[1][104] - s_lo[0][104] < -5.0f);
+      s_lead_new = 0;
       /* 지우는 조건: 조건 한 틱 뒤 입력 0 이면 보상 0(x = 0). 조건 없으면(ev 0) 남은 x 가 보상을 낸다 */
       for (ev = 0; ev <= 8; ev++) {
           const lead_seg_t se[4] = { { 1, 0.0f, 0, 0 }, { 100, 10.0f, 0, 0 }, { 1, 10.0f, 0, ev }, { 3, 0.0f, 0, 0 } };

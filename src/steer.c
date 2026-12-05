@@ -296,10 +296,11 @@ void steer_run(int16_t tuning_type)
     }
 
     /* 짧은 선 끊김: 선 없음 처음 50 ms(10 ms 조향 5번, 20 ms 조향 3번)는 선 없음으로 지우지 않고
-     * 줄 따라가기 출력·적분을 그대로 둔다(아래 RUN_DRIVE, 위치 0 을 쓰지 않는다). 그 뒤는 지운다 */
+     * 줄 따라가기 출력·적분을 그대로 둔다(아래 RUN_DRIVE, 위치 0 을 쓰지 않는다). 그 뒤는 지운다.
+     * 새 조향만: 예전 조향(QUIRK_STEER_STEP, 개발 이미지 TST 2·3)은 첫 틱부터 지운다 */
     hold = 0;
     if (!D.guide_all_off) { s_steer.off = 0; }
-    else if (s_steer.off < 5) {
+    else if ((s_steer.off < 5) && !param_quirk(QUIRK_STEER_STEP) && !param_tst_steer_old) {
         hold = 1;
         s_steer.off = (int16_t)(s_steer.off + 2 - fast);
     }

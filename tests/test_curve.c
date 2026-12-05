@@ -3138,7 +3138,7 @@ int main(int argc, char **argv)
         s_tst = 2;
         h = reg_hash();
         printf("  TST 2 조향 해시 %08lx\n", (unsigned long)h);
-        assert(h == 0xe6bcea76u);
+        assert(h == 0xbbbaafc2u);                     /* v0.67.0 과 같다: 짧은 선 끊김 동결은 새 조향에만 */
         s_tst = 0;
 #endif
         h = reg_hash();
