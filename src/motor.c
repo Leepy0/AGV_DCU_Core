@@ -243,13 +243,14 @@ void motor_feedback_update(void)
 }
 
 /* 지령은 바닥 속도 이상인데 한쪽 바퀴만 펄스가 끊기면 엔코더·바퀴 이상이다.
- * 램프 구간은 지령 연속 틱으로, 정지 바닥 학습 구간은 제동 중 제외로 뺀다 */
+ * 램프 구간은 지령 연속 틱으로, 정지 바닥 학습 구간은 제동 중 제외로 뺀다. 원격 조종도 본다(한쪽 지령 0 인 피벗은 그 바퀴 횟수 0) */
 void motor_stall_check(void)
 {
     int16_t n = P.stall_ticks;
     uint16_t i;
 
-    if ((n <= 0) || !D.amp_run || stop_is_braking() || ((D.control != RUN_DRIVE) && (D.control != RUN_TURN))) {
+    if ((n <= 0) || !D.amp_run || stop_is_braking()
+        || ((D.control != RUN_DRIVE) && (D.control != RUN_TURN) && (D.control != RUN_REMOTE))) {
         s_motor.stall_cnt[0] = s_motor.stall_cnt[1] = 0;
         return;
     }

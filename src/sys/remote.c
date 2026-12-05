@@ -1,10 +1,13 @@
 /* remote.c - 원격 조종('J'). 설계: include/agv/remote.h */
 #include "agv/remote.h"
+#include "agv/acs.h"
 #include "agv/drive.h"
 #include "agv/frame.h"
+#include "agv/guide.h"
 #include "agv/param.h"
 #include "agv/run.h"
 #include "agv/seq.h"
+#include "agv/tagact.h"
 #include "agv/tune.h"
 
 #define D agv_drive
@@ -24,6 +27,7 @@ static struct {
     int16_t idle;                              /* 마지막 유효 'J' 뒤 틱 */
     int16_t rel, rel_used;                     /* 장애물 해제 남은 틱, 1 = 올린 b0 로 이미 씀 */
     int16_t ident;                             /* 식별 점멸 남은 틱 */
+    uint16_t gs, ge;                           /* 마지막 'h' 덩어리 칸, 0 = 선 없음(guide_poll) */
 } s_rm;
 
 static void clear_state(void)
@@ -41,6 +45,7 @@ void remote_reset(void)
 
 int remote_active(void) { return s_rm.on; }
 int remote_ident(void)  { return s_rm.ident > 0; }
+void remote_guide(uint16_t s, uint16_t e) { s_rm.gs = s; s_rm.ge = e; }
 
 static int16_t dec3(const uint16_t *p) { return (int16_t)((p[0] - '0') * 100 + (p[1] - '0') * 10 + (p[2] - '0')); }
 static int16_t abs16(int16_t v) { return (v < 0) ? (int16_t)-v : v; }
@@ -91,11 +96,30 @@ static void halt(void)
     s_rm.rel = 0;
 }
 
+/* 자동이 나중에 실행할 예약을 버린다: 회전·방향 전환·시퀀스 요청·교차로·교차선·센서 정지·정지 거리·출발.
+ * 원격으로 옮긴 차가 복귀하자마자 스스로 움직이지 않게. 출력은 건드리지 않는다(수동 전환과 같이) */
+static void discard(void)
+{
+    uint16_t id;
+
+    for (id = 0; id < SEQ_MAX; id++) { seq_cancel(id); }   /* 진입·원격 중 시퀀스는 돌지 않는다: 요청 칸만 지운다 */
+    acs_cross_clear();
+    run_tape_req_clear();
+    tagact_fs_clear();
+    run_dir_change(0);
+    D.turn_motion = D.turn_pulses = 0;
+    D.flag_stopping = 0;
+    D.stop_pulses = 0;
+    D.run_restart = 0;
+    D.wait_start = 0;
+}
+
 static void enter(void)
 {
     int16_t ident = s_rm.ident;
 
     clear_state();
+    discard();
     s_rm.ident = ident;
     s_rm.on = 1;
     s_rm.prev_ui = D.ui_mode;
@@ -106,7 +130,7 @@ static void enter(void)
     D.control = RUN_REMOTE;
 }
 
-/* 진입 전 모드로. 원격 중 받은 출발(ACS·대기)은 버린다: 복귀하자마자 달리지 않게 */
+/* 진입 전 모드로. 원격 중 받은 예약(ACS·대기·방향 전환 등)은 버린다 */
 static void leave(void)
 {
     halt();
@@ -118,16 +142,19 @@ static void leave(void)
     D.amp_run = 0;
     D.vin_out = 0;
     D.remote_rpm[0] = D.remote_rpm[1] = 0;
-    D.run_restart = 0;
-    D.wait_start = 0;
+    discard();
+    guide_comm_clear();          /* 원격 중 깨진 가이드 응답이 쌓은 오류: 복귀하자마자 가이드 오류로 서지 않게 */
+    run_rail_cut_clear();        /* 원격 주행 거리: 나간 뒤 처리되는 마지막 응답(선 없음)이 선 이탈 오류가 되지 않게 */
 }
 
 static void reply(const uint16_t *f, uint16_t st, uint16_t reason)
 {
     uint16_t b[FRAME_LEN_LONG];
     float v = (float)(abs16(D.rpm[0]) + abs16(D.rpm[1])) * 0.5f * P.one_rpm_meter * 10.0f + 0.5f;   /* 실측 평균 0.1 m/min */
+    uint16_t line = (uint16_t)(s_rm.on && (s_rm.gs != 0u));   /* 원격 아님·선 없음 = 00 00 +00 */
 
-    frame_build_j(b, f[3], st, reason, (int16_t)((v > 999.0f) ? 999.0f : v), 0, 0, 0);
+    frame_build_j(b, f[3], st, reason, (int16_t)((v > 999.0f) ? 999.0f : v),
+                  line ? s_rm.gs : 0u, line ? s_rm.ge : 0u, line ? D.guide_pos : 0);
     (void)link_send(b, FRAME_LEN_LONG);
 }
 
@@ -141,8 +168,7 @@ void remote_handle(const uint16_t *frame)
         s_rm.ident = REMOTE_IDENT_TICKS;
         break;
     case 'E':
-        if (s_rm.on) { s_rm.exit = 0; }
-        else {
+        if (!s_rm.on) {             /* 원격 중 'E' 는 종료(X·무통신·STOP)를 취소하지 않는다: 선 뒤 다시 진입 */
             ng = entry_ng();
             if (ng == NG_NONE) { enter(); }
         }

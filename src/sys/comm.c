@@ -252,6 +252,10 @@ static void on_event(const rx_item_t *it)
         return;
     }
     (void)acs_send_tag_ack(b[3], b[1], kind, 'W');
+    if (remote_active()) {      /* 원격 조종: ACK 만. 태그 동작·교차로·대기·속도 모두 무시(나간 뒤 자동이 실행할 예약을 남기지 않게) */
+        s_rfid.valid = 0;
+        return;
+    }
     if (D.move_on || seek) {
         /* 시퀀스 이동·교차선 회전 앞 찾기 중 태그는 동작·정지·속도 모두 무시한다. ACK 는 보낸다: 안 보내면 재전송이 이동 뒤에
          * 늦게 처리될 수 있다. 교차로 IN·OUT 은 서고 오류로 끝낸다(시퀀스 이동·교차선 찾기는 교차로를 건너는 용도가 아니다).

@@ -11,14 +11,33 @@
 #include "agv/param.h"
 #include "agv/remote.h"
 #include "agv/run.h"
+#include "agv/seq_dsl.h"   /* 시퀀스 표(아래)는 tag_dsl.h 를 포함하기 전에 쓴다 */
 #include "agv/site.h"
 #include "agv/sys.h"
+#include "agv/tagact.h"
 #include "agv/tune.h"
 #include "agv/ui.h"
 #include "hal_host.h"
 
 #define D agv_drive
 #define P param_dv
+
+/* 원격 중 태그 시험용 표: 태그 4 = 시퀀스 LOAD(출력 O_X 켬), 33 = 제자리 회전 CW 90 */
+#define O_X OUT_EXT_1
+SEQ_LABELS( L_NONE_ )
+SEQ_BEGIN( s_load )
+    OUT_ON( O_X )
+    DELAY( 500 )
+    OUT_OFF( O_X )
+    END_STOP
+SEQ_END
+#include "agv/tag_dsl.h"
+static const seq_def_t s_seqs[] = { { 0, SEQ_LOAD, s_load_steps, sizeof(s_load_steps) / sizeof(s_load_steps[0]) } };
+static const seq_site_t s_site = { s_seqs, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+static const tag_rule_t s_rules[] = {
+    { 4, 0, 0, 0, 0, { TA_SEQ | SEQ_LOAD, 0, 0, 0 } },
+    TAG( 33, 0, AGV_TURN( CW, 90, 0, 0 ) )
+};
 
 #define AGV_ID    7
 #define RAW_START 0x04      /* 입력 A, 저활성: 비트를 지우면 눌림 */
@@ -31,7 +50,11 @@
 #define AMP_RUN   0x44u
 #define RPM_CONST 500000000L
 
-void site_register(void) {}
+void site_register(void)
+{
+    (void)seq_bind(&s_site);
+    tagact_bind(s_rules, sizeof(s_rules) / sizeof(s_rules[0]), 0);
+}
 void site_manual(void) {}
 
 /* ---- 도구 ---- */
@@ -88,6 +111,7 @@ static void key(uint16_t code)
 static char s_msg = '0';
 static uint16_t s_st, s_rs;           /* 마지막 응답 상태·사유 */
 static int16_t s_speed10;
+static int16_t s_gs, s_ge, s_gpos;    /* 마지막 응답 가이드 시작·끝 칸, 편차 */
 
 static uint16_t hexc(uint16_t v) { return (uint16_t)((v < 10u) ? ('0' + v) : ('A' + v - 10u)); }
 
@@ -129,7 +153,12 @@ static int got_reply(void)
             s_st = t[6];
             s_rs = t[7];
             s_speed10 = (int16_t)((t[8] - '0') * 100 + (t[9] - '0') * 10 + (t[10] - '0'));
-            assert((t[11] == '0') && (t[12] == '0') && (t[13] == '0') && (t[14] == '0'));   /* 원격 중 가이드 요청 없음 */
+            s_gs = (int16_t)((t[11] - '0') * 10 + (t[12] - '0'));
+            s_ge = (int16_t)((t[13] - '0') * 10 + (t[14] - '0'));
+            s_gpos = (int16_t)((t[16] - '0') * 10 + (t[17] - '0'));
+            assert((t[15] == '+') || (t[15] == '-'));
+            if (t[15] == '-') { s_gpos = (int16_t)-s_gpos; }
+            if (!remote_active() || (s_gs == 0)) { assert((s_gs == 0) && (s_ge == 0) && (s_gpos == 0)); }   /* 원격 아님·선 없음 = 00 00 +00 */
             return 1;
         }
     }
@@ -595,6 +624,200 @@ static void test_display(void)
     printf("  display ok\n");
 }
 
+/* ACS 프레임 하나(본문 = 종류부터 BCC 앞까지) */
+static void acs_frame(const char *body)
+{
+    uint16_t f[24];
+    int i, n = (int)strlen(body);
+
+    f[0] = FRAME_STX;
+    for (i = 0; i < n; i++) { f[1 + i] = (uint16_t)body[i]; }
+    f[1 + n] = frame_checksum(&f[1], (uint16_t)n);
+    f[2 + n] = FRAME_ETX;
+    for (i = 0; i < n + 3; i++) { sys_scia_rx(f[i]); }
+}
+static int tx_has(uint16_t type, uint16_t info)
+{
+    host_sci_t *a = &host.sci[HAL_SCI_A];
+    int i;
+    for (i = 0; i + 19 < a->tx_len; i++) {
+        if ((a->tx[i] == FRAME_STX) && (a->tx[i + 1] == type) && (a->tx[i + 6] == info)) { return 1; }
+    }
+    return 0;
+}
+
+/* 시퀀스가 쓰는 출력(외부 1~16·IF 1·2). 램프는 모드 표시라 뺀다 */
+static uint32_t seq_out(void) { return io_out_mask() & (0xFFFFUL | (1UL << OUT_IF_1) | (1UL << OUT_IF_2)); }
+
+/* 원격 중 태그('E'): ACK 만, 동작 없음(회전·시퀀스·교차로). 나간 뒤 300틱 자동이 무명령 동작 없음 */
+static void test_tags(void)
+{
+    char b[32];
+    uint32_t out;
+    int k;
+
+    boot();
+    (void)param_set_ram(P_TURN_FORBACK, 11);                                 /* 회전 모드 1, 전후진 1 */
+    (void)param_set_ram(P_CROSS_MODE, 1);
+    out = seq_out();
+    enter();
+    hold(50, 50, 0, 300);
+    assert(D.vin_out > 3);                                                   /* 회전 거부 조건(서 있음) 밖 */
+    host.sci[HAL_SCI_A].tx_len = 0;
+    sprintf(b, "E0A%02dT03300000000", AGV_ID);                               /* 회전 태그 33 */
+    acs_frame(b);
+    tick();
+    assert(tx_has('A', 'E'));                                                /* ACK 는 보낸다 */
+    sprintf(b, "E0B%02dT00400000000", AGV_ID);                               /* 시퀀스 태그 4 */
+    acs_frame(b);
+    tick();
+    sprintf(b, "E1C%02dI01200000000", AGV_ID);                               /* 교차로 IN */
+    acs_frame(b);
+    tick();
+    assert((D.turn_motion == 0) && (D.turn_pulses == 0) && !seq_request_flag[SEQ_LOAD] && !D.cross_in_flag);
+    hold(50, 50, 0, 100);
+    stop_wait();
+    assert(j('X', 0, 0, 0) && !remote_active() && (D.ui_mode == UI_AUTO));
+    for (k = 0; k < 300; k++) {
+        tick();
+        assert(!D.flag_turn && (D.control != RUN_TURN) && !seq_is_active() && !D.flag_ready && !D.flag_run);
+        assert((host.dac[0] == 0) && (host.dac[1] == 0) && (seq_out() == out));
+    }
+    assert(!D.cross_in_flag && (D.cross_pulses == 0) && run_is_idle());
+    printf("  tags ok\n");
+}
+
+/* 원격 중 남은 예약(회전·방향 전환·시퀀스 요청·출발 대기)은 나갈 때 버린다: ACS 'C'·'N'·'W' 경로 대신 직접 건다 */
+static void test_leave_discards(void)
+{
+    uint32_t out;
+    int16_t back;
+    int k;
+
+    boot();
+    (void)param_set_ram(P_TURN_FORBACK, 11);
+    out = seq_out();
+    back = D.backward;
+    enter();
+    hold(50, 50, 0, 300);
+    D.turn_motion = MOTION_CW;
+    D.turn_pulses = 712;
+    D.flag_stopping = 1;
+    run_dir_change(2);
+    seq_request(SEQ_LOAD);
+    run_wait_start();
+    stop_wait();
+    assert(j('X', 0, 0, 0) && !remote_active());
+    for (k = 0; k < 300; k++) {
+        tick();
+        assert(!D.flag_turn && !seq_is_active() && !D.flag_ready && !D.flag_run && (D.backward == back));
+        assert((host.dac[0] == 0) && (host.dac[1] == 0) && (seq_out() == out));
+    }
+    assert((D.turn_motion == 0) && (D.turn_pulses == 0) && !seq_request_flag[SEQ_LOAD] && (run_wait_left() < 0));
+    printf("  leave discards ok\n");
+}
+
+/* STOP 짧게 누른 뒤 'J E': 종료 취소 안 됨. 선 뒤 원격 끝 */
+static void test_stop_then_enter(void)
+{
+    boot();
+    enter();
+    hold(100, 100, 0, 1000);
+    assert(D.remote_rpm[0] == P.jog_speed);
+    press(RAW_STOP);
+    assert(j('E', 0, 0, 0));
+    hold(100, 100, 0, 1000);
+    assert(!remote_active() && (D.ui_mode == UI_AUTO) && (D.remote_rpm[0] == 0) && (D.vin_out == 0));
+    printf("  stop then enter ok\n");
+}
+
+/* 원격 중 한쪽 엔코더 고착: 기존 오류 경로(202), 출력 차단, 상태 H */
+static void test_stall(void)
+{
+    int32_t period;
+    int k;
+
+    boot();
+    (void)param_set_ram(P_ENC_STALL_TICKS, 50);
+    period = RPM_CONST / (P.min_speed + 200);
+    enter();
+    for (k = 0; (k < 1500) && (D.system_err == 0); k++) {
+        if (k % 10 == 0) { assert(j('D', 50, 50, 0)); } else { tick(); }
+        run_encoder(1, (uint32_t)period);                                    /* 오른쪽만 펄스 */
+    }
+    assert(D.system_err == ERR_ENC_L_STALL);
+    tick();
+    assert((D.remote_rpm[0] == 0) && (host.dac[0] == 0) && (host.dac[1] == 0));
+    assert(j('D', 50, 50, 0) && st('H', '8') && remote_active());
+    printf("  stall ok\n");
+}
+
+/* 'h' 응답 하나(16칸). bad = 체크섬 변조 */
+static void guide_led(uint16_t leds, int bad)
+{
+    static const char hex[] = "0123456789abcdef";
+    host_sci_t *g = &host.sci[HAL_SCI_B];
+    uint16_t f[8], sum = 0;
+    int i;
+
+    if (g->rx_pos == g->rx_len) { g->rx_len = g->rx_pos = 0; }
+    f[0] = FRAME_STX;
+    f[1] = 'h';
+    for (i = 0; i < 4; i++) { f[2 + i] = (uint16_t)hex[(leds >> (i * 4)) & 0xFu]; }
+    for (i = 1; i <= 5; i++) { sum = (uint16_t)(sum + f[i]); }
+    f[6] = (uint16_t)hex[(sum + (bad ? 1u : 0u)) & 0xFu];
+    f[7] = FRAME_ETX;
+    for (i = 0; i < 8; i++) { g->rx[g->rx_len++] = f[i]; }
+}
+static int guide_sent_h(void)
+{
+    host_sci_t *g = &host.sci[HAL_SCI_B];
+    int i;
+    for (i = 0; i + 3 < g->tx_len; i++) {
+        if ((g->tx[i] == FRAME_STX) && (g->tx[i + 1] == 'H')) { return 1; }
+    }
+    return 0;
+}
+
+/* 원격 중 'H' 요청 → 응답 가이드 칸·편차(D.guide_pos). 선 없음 00 00 +00. 깨진 응답·무응답은 오류 아님(원격 유지, 나간 뒤도) */
+static void test_guide(void)
+{
+    int k;
+
+    boot();
+    host.sci[HAL_SCI_B].tx_len = 0;
+    ticks(10);
+    assert(!guide_sent_h());                                                 /* 대기 중 요청 없음 */
+    enter();
+    tick();
+    assert(guide_sent_h());
+    guide_led(0x0180, 0);                                                    /* 칸 8~9 */
+    tick();
+    assert(j('D', 0, 0, 0) && st('R', '0') && (s_gs == 8) && (s_ge == 9) && (s_gpos == 0));
+    guide_led(0x0C00, 0);                                                    /* 칸 11~12 */
+    tick();
+    assert(j('D', 0, 0, 0) && (s_gs == 11) && (s_ge == 12) && (s_gpos == D.guide_pos) && ((s_gpos == 6) || (s_gpos == -6)));
+    guide_led(0x0000, 0);                                                    /* 선 없음 */
+    tick();
+    assert(j('D', 0, 0, 0) && st('R', '0') && (s_gs == 0));
+    for (k = 0; k < 50; k++) {                                               /* 깨진 응답 연속 */
+        host.sci[HAL_SCI_B].tx_len = 0;
+        guide_led(0x0180, 1);
+        tick();
+    }
+    for (k = 0; k < 300; k++) {                                              /* 무응답 */
+        host.sci[HAL_SCI_B].tx_len = 0;
+        if (k % 10 == 0) { assert(j('D', 0, 0, 0)); } else { tick(); }
+    }
+    assert((D.stop_err == 0) && (D.system_err == 0) && st('R', '0') && remote_active());
+    for (k = 0; k < 30000; k++) { run_encoder(0, 20000); }                   /* 선 밖으로 멀리 옮김 */
+    guide_led(0x0000, 0);                                                    /* 마지막 요청의 응답(선 없음)이 나간 뒤 처리된다 */
+    assert(j('X', 0, 0, 0) && !remote_active());
+    ticks(50);
+    assert((D.stop_err == 0) && (D.system_err == 0));
+    printf("  guide ok\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -609,6 +832,11 @@ int main(void)
     test_bad_frames();
     test_idle_exit();
     test_display();
+    test_tags();
+    test_leave_discards();
+    test_stop_then_enter();
+    test_stall();
+    test_guide();
     printf("test_remote: all passed\n");
     return 0;
 }
