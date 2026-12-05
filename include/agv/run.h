@@ -14,6 +14,7 @@ void     run_coordinate(void);      /* 10 ms, motor_run 앞 */
 void     run_seq(void);             /* 10 ms, motor_run 뒤. 시퀀스 스텝과 ACT */
 void     run_after_motor(void);     /* 10 ms, site_manual 뒤. error_check 후반 */
 void     run_encoder(uint16_t wheel, uint32_t period);   /* eCAP ISR */
+int16_t  run_ramp(int16_t v, int16_t target);            /* 조그 경사 한 틱: v 를 target 쪽으로 ACC·DCC. 원격 조종도 바퀴별로 쓴다 */
 
 int16_t  run_seek_rpm(void);              /* 분류 4·교차선 회전 앞 교차선 찾기 속도 rpm. SPN~min(계산값, LOS, SEEK_TAPE_MM ÷ 40 ms) */
 void     run_move_tape_start(int16_t kind);   /* 시퀀스 AGV_MOVE( 한계, TAPE… ): kind 3 바로 정지, 4 GD 정지. tagact_move_tape 가 부른다 */

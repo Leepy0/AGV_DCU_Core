@@ -243,13 +243,14 @@ void motor_feedback_update(void)
 }
 
 /* 지령은 바닥 속도 이상인데 한쪽 바퀴만 펄스가 끊기면 엔코더·바퀴 이상이다.
- * 램프 구간은 지령 연속 틱으로, 정지 바닥 학습 구간은 제동 중 제외로 뺀다 */
+ * 램프 구간은 지령 연속 틱으로, 정지 바닥 학습 구간은 제동 중 제외로 뺀다. 원격 조종도 본다(한쪽 지령 0 인 피벗은 그 바퀴 횟수 0) */
 void motor_stall_check(void)
 {
     int16_t n = P.stall_ticks;
     uint16_t i;
 
-    if ((n <= 0) || !D.amp_run || stop_is_braking() || ((D.control != RUN_DRIVE) && (D.control != RUN_TURN))) {
+    if ((n <= 0) || !D.amp_run || stop_is_braking()
+        || ((D.control != RUN_DRIVE) && (D.control != RUN_TURN) && (D.control != RUN_REMOTE))) {
         s_motor.stall_cnt[0] = s_motor.stall_cnt[1] = 0;
         return;
     }
@@ -311,6 +312,7 @@ void motor_speed_pi(int16_t input)
         case RUN_JOG:   D.w_cmd[i] = jog_wheel_cmd(i, input); break;
         case RUN_DRIVE: D.w_cmd[i] = (int16_t)(((i == 0) ? D.add_speed_l : D.add_speed_r) + input); break;
         case RUN_TURN:  D.w_cmd[i] = input; break;
+        case RUN_REMOTE: D.w_cmd[i] = D.remote_rpm[i]; break;   /* 방향은 D.amp_dir(remote.c) */
         default:        break;
         }
         if (D.w_cmd[i] < 0) { D.w_cmd[i] = 0; }
@@ -965,10 +967,13 @@ void motor_run(void)
         s_motor.steer_gate = 0;
     }
 
-    if (!D.system_err && !D.estop && (D.flag_ready || D.flag_run || D.flag_jog_on || D.flag_turn)) {
+    if (!D.system_err && !D.estop && (D.flag_ready || D.flag_run || D.flag_jog_on || D.flag_turn || (D.control == RUN_REMOTE))) {
         D.amp_run = 1;
         D.sound_on = (param_get(P_SOUND) == 1) && (D.vin_out > 0);
-        if (!stop_run()) {
+        if (D.control == RUN_REMOTE) {   /* 원격 조종: 경사·방향·정지는 remote.c. stop_run 안 씀(방향을 D.motion 으로 덮어씀) */
+            motor_speed_pi(D.vin_out);
+        }
+        else if (!stop_run()) {
             switch (D.control) {
             case RUN_JOG:
                 motor_velocity(D.jog_rpm);

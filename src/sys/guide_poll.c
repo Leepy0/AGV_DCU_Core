@@ -7,6 +7,7 @@
 #include "agv/hal.h"
 #include "agv/log.h"
 #include "agv/param.h"
+#include "agv/remote.h"
 #include "agv/run.h"
 
 #define D agv_drive
@@ -130,6 +131,19 @@ static void on_turn_led(const guide_rx_t *rx)
     if (out.status == GUIDE_NORMAL) { D.guide_pos = out.pos; }
 }
 
+/* 원격 조종: 'J' 응답 가이드 칸·편차만 고친다. 오류 판정·추적 상태·출발 판정 없음(원격은 가이드로 조향하지 않는다) */
+static void on_remote_led(const guide_rx_t *rx)
+{
+    guide_out_t out;
+    float v;
+
+    store_led(rx);
+    guide_track(rx, 0, D.backward, &out);
+    v = (float)out.pos * guide_h_scale();
+    D.guide_pos = (out.s == 0u) ? 0 : (int16_t)((v >= 0.0f) ? (v + 0.5f) : (v - 0.5f));
+    remote_guide(out.s, out.e);
+}
+
 static void on_rx(const guide_rx_t *rx)
 {
     /* 'h' 전용 소스의 'a' 는 튜닝 배율 짝에만 쓴다. 조향 위치·오류 판정·추적 상태는 'h' 그대로 */
@@ -140,6 +154,10 @@ static void on_rx(const guide_rx_t *rx)
     if ((rx->kind == GUIDE_RX_POSITION) || (rx->kind == GUIDE_RX_LED)) {
         D.guide_wide = rx->wide;
         if ((rx->kind == GUIDE_RX_POSITION) && !a_pair_only) { D.guide_track = GUIDE_TRK_NORMAL; }
+    }
+    if (remote_active()) {
+        if (rx->kind == GUIDE_RX_LED) { on_remote_led(rx); }
+        return;
     }
     /* 정렬 회전 중 'S' 같은 응답은 오류로 세지 않는다. 라인이 없으면 회전이 258 로 끝난다 */
     if (D.tape_align && D.flag_turn) {
@@ -177,9 +195,19 @@ static void on_rx(const guide_rx_t *rx)
     }
 }
 
-static void send_request(void)
+static void send_cmd(uint16_t c)
 {
     uint16_t buf[4];
+
+    buf[0] = FRAME_STX;
+    buf[1] = c;
+    buf[2] = frame_checksum(&buf[1], 1);
+    buf[3] = FRAME_ETX;
+    (void)hal_sci_send(HAL_SCI_B, buf, 4);
+}
+
+static void send_request(void)
+{
     uint16_t tape = (uint16_t)((D.tape_stop_kind != 0) || (D.tape_turn_dir != 0) || D.tape_align || run_move_tape_on());
     uint16_t branch = (uint16_t)((D.branch_start != 0) && (D.branch_step != 3));
     int h;
@@ -188,11 +216,7 @@ static void send_request(void)
     if (tape || branch)                      { h = 1; }
     else if (tune_active() && tune_measuring()) { h = tune_want_h(); }
     else                                     { h = guide_want_h(D.branch_start, D.branch_step); }
-    buf[0] = FRAME_STX;
-    buf[1] = h ? 'H' : 'A';
-    buf[2] = frame_checksum(&buf[1], 1);
-    buf[3] = FRAME_ETX;
-    (void)hal_sci_send(HAL_SCI_B, buf, 4);
+    send_cmd(h ? 'H' : 'A');
     if (guide_on_request() != 0) { D.stop_err = ERR_GUIDE_COMM; }
 }
 
@@ -219,11 +243,12 @@ void guide_poll(void)
         if (D.ui_mode == UI_PARAM)       { (void)link_send(&byte, 1); }   /* PC 설정 도구 중계 */
         else if (guide_feed(byte, &rx))  { on_rx(&rx); }
     }
-    if (guide_comm_error() != 0) { D.stop_err = ERR_GUIDE_COMM; }
+    if ((guide_comm_error() != 0) && !remote_active()) { D.stop_err = ERR_GUIDE_COMM; }   /* 원격 중 받은 깨진 응답은 나갈 때 지운다 */
 
     if (D.flag_ready && (D.turn_pulses == 0)) {
         s_ready_cnt++;
         if (s_ready_cnt >= RUN_READY_TIMEOUT) { D.stop_err = ERR_GUIDE_RANGE; }
     }
     if (D.flag_ready || D.flag_run || (D.flag_turn && D.tape_align)) { send_request(); }
+    else if (remote_active()) { send_cmd('H'); }   /* 원격: 'J' 응답 가이드 칸. 두절 감시 없음(가이드 없이도 조종) */
 }
