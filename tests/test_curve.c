@@ -2965,12 +2965,12 @@ int main(int argc, char **argv)
         s_tst = 2;
         h = reg_hash();
         printf("  TST 2 조향 해시 %08lx\n", (unsigned long)h);
-        assert(h == 0xbbbaafc2u);
+        assert(h == 0xe6bcea76u);
         s_tst = 0;
 #endif
         h = reg_hash();
         printf("  기본 조향 해시 %08lx\n", (unsigned long)h);
-        assert(h == 0x97564846u);
+        assert(h == 0x5706d82du);
     }
 #if AGV_DEV_TESTS
     {   /* 조향 여유 확보: 최고 rpm 이 기준 + 곡선 조향보다 낮으면 켬은 속도를 낮춰 좌우 차를 지킨다. 끔은 바깥 바퀴가 붙어 좌우 차가 준다 */

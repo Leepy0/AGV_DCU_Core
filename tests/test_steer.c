@@ -457,6 +457,36 @@ int main(void)
     assert(D.p_err == 0);
     (void)param_set(P_OPT_FLAGS, 0);
 
+    /* 짧은 선 끊김: 줄 따라가기 중 선 없음 처음 50 ms(10 ms 조향 5번, 20 ms 조향 3번)는 적분·출력을 그대로 둔다(위치 0 을 비례항에 넣지 않는다).
+     * 그 뒤와 다른 지움 조건(지령 편이 바뀜)은 예전처럼 지운다. c 2 = 지령 편이 바뀜 */
+    { int k, c;
+      for (c = 0; c < 3; c++) {
+          int n = (c == 1) ? 3 : 5;
+          float o0;
+          int16_t l0;
+          setup();
+          (void)param_set(P_LEGACY_QUIRKS, (c == 1) ? QUIRK_STEER_20MS : 0);
+          D.vin_out = D.v_cmd = P.target_speed;
+          D.guide_pos = 3;
+          for (k = 0; k < 200; k++) { steer_run(1); }
+          o0 = D.p_pi_out;
+          l0 = D.add_speed_l;
+          assert(o0 < -100.0f);
+          D.guide_all_off = 1;
+          D.guide_pos = 0;
+          if (c == 2) { D.p_cmd = 1; n = 0; }
+          for (k = 0; k < n; k++) {
+              steer_run(1);
+              assert((D.p_pi_out == o0) && (D.add_speed_l == l0));
+          }
+          steer_run(1);
+          assert(D.p_pi_out > o0);                   /* 적분을 지우고 위치 0 으로 돌아간다 */
+#if AGV_DEV_TESTS
+          assert(steer_i_out() == 0.0f);
+#endif
+      }
+      (void)param_set(P_LEGACY_QUIRKS, 0); }
+
     /* 휠 간격은 조향 이득에 곱하지 않는다(v0.57.0): 60·80·122 cm 모두 같은 출력이다. LG 64(예전 휠 간격 스위치 비트)도 무시한다.
      * 편차 10단위(출력 변화 묶음 밖)에 지령을 9 옮겨 오차 1단위만 본다 */
     { static const int16_t ww[] = { 60, 80, 122, 122 };

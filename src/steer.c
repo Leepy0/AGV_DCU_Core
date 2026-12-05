@@ -70,6 +70,7 @@ static struct {
     int16_t prev_control, prev_branch, prev_backward, prev_p_cmd;
     int16_t previous_speed;
     int16_t i_exit;         /* 곡선 편차를 지났다: 4단위 아래로 들어오면 적분을 뺀다 */
+    int16_t off;            /* 선 없음이 이어진 시간(10 ms 단위, 5 이상에서 멈춤) */
 } s_steer;
 
 /* B 위치 기록. 틱마다 한 번. fast 0(20 ms 조향)은 5번 앞이 100 ms 앞이다 */
@@ -129,6 +130,7 @@ void steer_reset(void)
     s_steer.prev_p_cmd = 0;
     s_steer.previous_speed = 0;
     s_steer.i_exit = 0;
+    s_steer.off = 0;
 #if AGV_DEV_TESTS
     s_fb = 0.0f;
 #endif
@@ -256,7 +258,7 @@ void steer_run(int16_t tuning_type)
     int16_t v_abs = (D.vin_out >= 0) ? D.vin_out : (int16_t)(-D.vin_out);
     float   r = sched_ratio(v_abs);
     int16_t curve_now = curve_detected() ? 1 : 0;
-    int16_t clear_integral;
+    int16_t clear_integral, hold;
     float   sen, pos;
     /* 10 ms 조향: 칼만 dt 와 적분 이득을 주기에 맞춘다 */
     int16_t fast = !param_quirk(QUIRK_STEER_20MS);
@@ -277,9 +279,18 @@ void steer_run(int16_t tuning_type)
         sen = gains_and_deadband(pos, v_abs, r, curve_now, tuning_type, GUIDE_KP_DEV_THRESHOLD_WIDE, GUIDE_LINEAR_ZONE_WIDE);
     }
 
+    /* 짧은 선 끊김: 선 없음 처음 50 ms(10 ms 조향 5번, 20 ms 조향 3번)는 선 없음으로 지우지 않고
+     * 줄 따라가기 출력·적분을 그대로 둔다(아래 RUN_DRIVE, 위치 0 을 쓰지 않는다). 그 뒤는 지운다 */
+    hold = 0;
+    if (!D.guide_all_off) { s_steer.off = 0; }
+    else if (s_steer.off < 5) {
+        hold = 1;
+        s_steer.off = (int16_t)(s_steer.off + 2 - fast);
+    }
+
     /* 조향 기준이나 운전 상태가 바뀌면 적분 기억을 지운다. 위험 감속 중 지우는 것은 예전 조향만 */
     clear_integral = (D.risk_stop && param_quirk(QUIRK_STEER_STEP)) || (D.obs_on && !stop_is_braking()) || (v_abs <= 0)
-                  || D.guide_all_off || D.guide_all_on
+                  || (D.guide_all_off && !hold) || D.guide_all_on
                   || (s_steer.prev_control != D.control) || (s_steer.prev_branch != D.branch_start)
                   || (s_steer.prev_p_cmd != D.p_cmd) || (s_steer.prev_backward != D.backward);
     if (clear_integral) {
@@ -324,6 +335,7 @@ void steer_run(int16_t tuning_type)
             D.add_speed_r = (int16_t)-D.offset_kp;
             return;
         }
+        if (hold && !clear_integral) { return; }   /* 짧은 선 끊김: 지난 출력 그대로 */
         D.p_err_1 = D.p_err;
         if (D.branch_start != 0) {        /* 분기 중에는 센서 대신 고정 편이 지령을 쓴다 */
             D.p_err = !D.backward ? D.p_cmd : (int16_t)(-D.p_cmd);
