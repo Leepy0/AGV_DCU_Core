@@ -444,6 +444,41 @@ int main(void)
     for (int i = 0; i < 10; i++) { motor_drive_step(); }
     assert(D.step == DRIVE_RISK_RESUME);
 
+    /* 위험 감속·재가속 중 속도 지령(태그 속도·ACS·교차선 찾기: speed_cmd + DRIVE_CHANGE_SPEED)이 단계를 덮어도 편차가 돌아올 때까지
+     * 위험 감속을 이어 가고 새 지령은 따른다. 편차 4~9단위(진입 10 아래, 재정렬 3 위)는 다시 들어가지 않으므로 덮이면 풀렸다.
+     * 장애물·일시정지는 위험 감속 표시를 내린다 */
+    setup();
+    for (int i = 0; i < 5000 && D.step != DRIVE_CRUISE; i++) { motor_drive_step(); }
+    D.guide_pos = 12;
+    motor_drive_step();
+    assert(D.step == DRIVE_RISK_STOP && D.risk_stop == 1);
+    D.guide_pos = 6;
+    D.speed_cmd = P.target_speed;
+    D.step = DRIVE_CHANGE_SPEED;
+    for (int i = 0; i < 2000; i++) {
+        int16_t v = D.vin_out;
+        motor_drive_step();
+        assert(D.step == DRIVE_RISK_STOP && D.vin_out <= v);
+    }
+    assert(D.vin_out == (int16_t)((float)P.low_speed * 0.7f));
+    D.guide_pos = 0;
+    for (int i = 0; i < 10; i++) { motor_drive_step(); }
+    assert(D.step == DRIVE_RISK_RESUME && D.risk_stop);
+    D.speed_cmd = P.low_speed;
+    D.step = DRIVE_CHANGE_SPEED;
+    motor_drive_step();
+    assert(D.step == DRIVE_RISK_RESUME && D.risk_stop);
+    for (int i = 0; i < 2000 && D.step == DRIVE_RISK_RESUME; i++) { motor_drive_step(); }
+    assert(D.step == DRIVE_CRUISE && D.risk_stop == 0 && D.vin_out == P.low_speed);
+    D.guide_pos = 12;
+    motor_drive_step();
+    assert(D.step == DRIVE_RISK_STOP && D.risk_stop == 1);
+    D.pause_stop = 1;
+    motor_drive_step();
+    assert(D.step == DRIVE_OBS_STOP && D.risk_stop == 0);
+    D.pause_stop = 0;
+    stop_reset();
+
 #if AGV_START_ALIGN
     /* 출발 정렬 단계: 속도 상한 = |위치| ≤ 3 LLOW, ≥ 10·선 없음 SPN, 사이는 곧게(늘 때는 2단위 늦게). 지령은 그대로, 위험 감속에 안 들어간다 */
     {

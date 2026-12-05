@@ -474,9 +474,10 @@ static int16_t seq_requested(void)
     return 0;
 }
 
+/* 거리가 늘었을 때만 새 정지다. 그 사이 엔코더 ISR 이 줄인 것은 같은 정지다(줄이는 곳은 요청을 직접 부르거나 계획이 남은 거리를 따라간다) */
 static void request_tag_if_new(int16_t was_stopping, int16_t prev_len)
 {
-    if (D.flag_stopping && (!was_stopping || (D.stop_pulses != prev_len))
+    if (D.flag_stopping && (!was_stopping || (D.stop_pulses > prev_len))
         && !(D.flag_turn && (D.control == RUN_TURN))) {
         stop_request_tag();
     }
