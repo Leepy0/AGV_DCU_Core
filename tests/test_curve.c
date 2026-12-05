@@ -3307,12 +3307,16 @@ int main(int argc, char **argv)
         assert(s_wvh == h0);
     }
 #if AGV_DEV_TESTS
-    {   /* TST 11 앞섬 보상(v0.68.0): 긴 차 지연 모형 2.0·0.38 s, LOS 20, 출발 옆 3단위 사행을 TST 0 보다 줄인다(보상 부호가 틀리면 커진다) */
+    {   /* TST 11·12 앞섬 보상(v0.68.0): 긴 차 지연 모형 2.0·0.38 s, LOS 20, 출발 옆 3단위 사행을 TST 0 보다 줄인다(보상 부호가 틀리면 커진다) */
         float b0;
+        int t;
         (void)wv_run(1, 40, 1, 20, 1, 2.0f, 0.38f, 1.5f, 3.0f, 60.0f, 3.0f, 0);
         b0 = s_wvb95;
-        (void)wv_run(1, 40, 1, 20, 1, 2.0f, 0.38f, 1.5f, 3.0f, 60.0f, 3.0f, 11);
-        assert((s_wvb95 < 10.0f) && (s_wvb95 < b0 * 0.5f));
+        for (t = 11; t <= 12; t++) {
+            (void)wv_run(1, 40, 1, 20, 1, 2.0f, 0.38f, 1.5f, 3.0f, 60.0f, 3.0f, t);
+            printf("  앞섬 보상 TST %d: 앞 범퍼 95 %% %.1f mm(TST 0 %.1f)\n", t, s_wvb95, b0);
+            assert((s_wvb95 < 10.0f) && (s_wvb95 < b0 * 0.5f));
+        }
     }
 #endif
     printf("test_curve ok\n");
