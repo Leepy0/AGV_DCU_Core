@@ -16,6 +16,7 @@
 #include "agv/log.h"
 #include "agv/motor.h"
 #include "agv/param.h"
+#include "agv/remote.h"
 #include "agv/run.h"
 #include "agv/seq.h"
 #include "agv/site.h"
@@ -81,6 +82,7 @@ void sys_boot(void)
     storage_reset();
     guide_poll_reset();
     tune_reset();
+    remote_reset();
     ident_keep_boot();             /* 시험 결과는 codestart 가 지우지 않는다. 전원 투입이면 여기서 지운다 */
     site_register();
 
@@ -119,6 +121,7 @@ static void scan_10ms(void)
     if (s_power_on) {
         guide_poll();
         run_coordinate();
+        remote_tick();             /* 원격 조종: 이 틱의 STOP·비상정지·장애물을 본 뒤, motor_run 앞 */
         if (tune_active()) { tune_run(); }
 #if AGV_DEV_TESTS
         motor_hr_off = (int16_t)tune_active();   /* 튜닝 주행(t1 최고 rpm 등)은 속도를 스스로 정한다: 조향 여유 확보 끔 */

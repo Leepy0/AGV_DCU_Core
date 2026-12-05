@@ -82,8 +82,8 @@ foreach ($dv in 1, 0) {
         & "build/t/test_curve$sfx.exe"
         if ($LASTEXITCODE -ne 0) { Write-Output "FAIL curve$sfx"; $failed++ }
     }
-    # Packed tag table re-entrancy (user function calls tagact_run again); manual table and profile load conditions
-    foreach ($t in 'tagpk', 'manual') {
+    # Packed tag table re-entrancy (user function calls tagact_run again); manual table and profile load conditions; remote drive ('J')
+    foreach ($t in 'tagpk', 'manual', 'remote') {
         & gcc -std=gnu99 -Wall -DAGV_HOST_BUILD $dev -Iinclude -Ihal/host "tests/test_$t.c" @sys -o "build/t/test_$t$sfx.exe" -lm
         if ($LASTEXITCODE -ne 0) { Write-Output "BUILD FAIL $t$sfx"; $failed++ }
         else {

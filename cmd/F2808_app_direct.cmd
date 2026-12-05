@@ -41,4 +41,5 @@ SECTIONS
                                                                        gscan_ram(t3.8 스캔 주기 시험 결과·시각 버퍼)은 그 뒤. 보존하지 않고 부팅 때 gresp_reset 이 지운다.
                                                                        . = 0xA40: agv_stopt 를 앞 이미지와 같은 0x3FAA40 에 둔다. 앞이 넘치면 링크가 실패한다 */
    steerlog_ram : > RAML0D,    PAGE = 1   /* 조향 기록기 agv_steerlog. 보존하지 않고 부팅 때 steerlog_reset 이 지운다. 현장 이미지(AGV_DEV_TESTS 0)는 비어 있다 */
+   remote_ram  : > RAMM1,      PAGE = 1   /* 원격 조종 상태(remote.c). .ebss(RAML1) 여유가 적어 M1 에 둔다. 부팅 때 remote_reset 이 지운다 */
 }

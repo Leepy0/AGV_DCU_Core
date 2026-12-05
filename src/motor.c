@@ -311,6 +311,7 @@ void motor_speed_pi(int16_t input)
         case RUN_JOG:   D.w_cmd[i] = jog_wheel_cmd(i, input); break;
         case RUN_DRIVE: D.w_cmd[i] = (int16_t)(((i == 0) ? D.add_speed_l : D.add_speed_r) + input); break;
         case RUN_TURN:  D.w_cmd[i] = input; break;
+        case RUN_REMOTE: D.w_cmd[i] = D.remote_rpm[i]; break;   /* 방향은 D.amp_dir(remote.c) */
         default:        break;
         }
         if (D.w_cmd[i] < 0) { D.w_cmd[i] = 0; }
@@ -965,10 +966,13 @@ void motor_run(void)
         s_motor.steer_gate = 0;
     }
 
-    if (!D.system_err && !D.estop && (D.flag_ready || D.flag_run || D.flag_jog_on || D.flag_turn)) {
+    if (!D.system_err && !D.estop && (D.flag_ready || D.flag_run || D.flag_jog_on || D.flag_turn || (D.control == RUN_REMOTE))) {
         D.amp_run = 1;
         D.sound_on = (param_get(P_SOUND) == 1) && (D.vin_out > 0);
-        if (!stop_run()) {
+        if (D.control == RUN_REMOTE) {   /* 원격 조종: 경사·방향·정지는 remote.c. stop_run 안 씀(방향을 D.motion 으로 덮어씀) */
+            motor_speed_pi(D.vin_out);
+        }
+        else if (!stop_run()) {
             switch (D.control) {
             case RUN_JOG:
                 motor_velocity(D.jog_rpm);

@@ -8,6 +8,7 @@
 #include "agv/ioport.h"
 #include "agv/link.h"
 #include "agv/param.h"
+#include "agv/remote.h"
 #include "agv/run.h"
 #include "agv/seq.h"
 #include "agv/stop.h"
@@ -1034,6 +1035,7 @@ static void display_update(void)
         show(letter('J'), letter('O'), letter('G'),
              D.flag_jog_on ? letter('O') : DIGIT_NONE, D.flag_jog_on ? letter('N') : DIGIT_NONE);
     }
+    else if (D.ui_mode == UI_REMOTE) { show(letter('R'), letter('E'), DIGIT_NONE, DIGIT_NONE, DIGIT_NONE); }   /* rE */
     else { show_param(); }
     show_history();
 }
@@ -1089,8 +1091,9 @@ static void lamp_update(void)
         else { g = 1; }
     }
     else {
-        y = 1;
+        y = (D.ui_mode == UI_REMOTE) ? s_ui.pulse_flag : 1u;   /* 원격: 황색 점멸 */
     }
+    if (remote_ident()) { y = s_ui.pulse_flag; }               /* 'J I' 식별: 모드 무관 황색 점멸 */
     if (tune_active()) {
         r = (uint16_t)(safety_error() != 0);
         g = (uint16_t)!r;

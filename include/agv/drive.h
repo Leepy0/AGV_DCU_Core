@@ -10,7 +10,8 @@
 
 #include "agv/types.h"
 
-typedef enum { RUN_READY = 300, RUN_JOG, RUN_DRIVE, RUN_TURN } run_mode_t;           /* Flag_control */
+typedef enum { RUN_READY = 300, RUN_JOG, RUN_DRIVE, RUN_TURN,
+               RUN_REMOTE } run_mode_t;                                                /* Flag_control. RUN_REMOTE: 원격 조종(remote.c) */
 typedef enum {                                                                        /* Traveling_step */
     DRIVE_CHANGE_SPEED = 400, DRIVE_CRUISE, DRIVE_OBS_STOP,
     DRIVE_COMM,             /* 403 안 씀(레거시 COMM_AUTO, 들어가는 길이 없다). 번호 자리만 남긴다 */
@@ -74,6 +75,7 @@ typedef struct {
     int16_t jog_bits;                /* JOG 입력 4비트 */
     int16_t jog_left_only, jog_right_only, jog_stopping;   /* Flag_*_key_OnlyOn, Flag_jog_stopping */
     int16_t jog_rpm;                 /* 조그 처리 결과. 조그 모드에서 속도 지령으로 쓴다 */
+    int16_t remote_rpm[2];           /* 원격 조종 바퀴 지령 rpm(경사 뒤 크기, remote.c). RUN_REMOTE 에서 속도 PI 가 쓴다 */
     volatile int32_t period[2];      /* Period. eCAP ISR 이 쓴다 */
 
     /* 오류 */

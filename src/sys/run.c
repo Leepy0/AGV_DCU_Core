@@ -681,9 +681,8 @@ static void apply_errors(void)
 
 /* ---- 조그 (jog_process) ---- */
 
-static int16_t square_acc(int16_t target)
+int16_t run_ramp(int16_t v, int16_t target)
 {
-    int16_t v = D.vin_out;
     int16_t acc = (v > P.llow_speed) ? P.acc : ((P.acc < 5) ? P.acc : 5);
     int16_t dcc = (v > 2 * P.min_speed) ? P.dcc : ((P.dcc < 60) ? P.dcc : 60);
 
@@ -696,8 +695,13 @@ static int16_t square_acc(int16_t target)
         if (target >= v) { v = target; }
     }
     if ((target == 0) && (P.min_speed > v)) { v = 0; }
-    D.vin_out = v;
     return v;
+}
+
+static int16_t square_acc(int16_t target)
+{
+    D.vin_out = run_ramp(D.vin_out, target);
+    return D.vin_out;
 }
 
 static int16_t limit_add(int16_t value, int16_t delta, int16_t lower, int16_t upper)
