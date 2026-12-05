@@ -110,6 +110,7 @@ static const seq_def_t s_seqs[] = {
 static const seq_def_t s_acts[] = { { 0, ACT_HOLD, a_hold_steps, sizeof(a_hold_steps) / sizeof(a_hold_steps[0]) } };
 static int stop_len_call(seq_ctx_t *c) { (void)c; tagact_stop_length(); return 1; }
 static int alias_call(seq_ctx_t *c) { (void)c; (void)tagact_run(47); return 1; }   /* 번호 변환 별칭처럼 tagact_run 을 다시 부른다 */
+static int pulse_call(seq_ctx_t *c) { (void)c; run_encoder(0, 20000); return 1; }    /* 태그 처리 중 든 엔코더 ISR(test_stop_mid_pulse) */
 /* 견줌용 참조: 사이트 C 로 쓰던 센서 정지(입력 EXT_4 가 1 s 이어 켜지면 처음 켜진 자리 + FL, 시퀀스 LOAD, 전후진 전환, 5 m 오류 270).
  * site_manual 에서 돈다. AGV_STOP( FL, FROM_SENSOR( IN_EXT_4, 100 ) ) 가 노이즈 없는 입력에서 같은 틱·거리여야 한다 */
 static struct { uint16_t on, armed, seen, ticks; uint32_t arm_p, on_p; } s_ref;
@@ -143,7 +144,7 @@ static void ref_tick(void)
     s_ref.seen = 0;
     if (ref_mm(s_ref.arm_p) > 5000L) { s_ref.armed = 0; D.stop_err = 270; }
 }
-static const seq_call_fn s_calls[] = { stop_len_call, alias_call, ref_arm };
+static const seq_call_fn s_calls[] = { stop_len_call, alias_call, ref_arm, pulse_call };
 /* 호기 77 만 적재 센서가 있다(시험용) */
 PROFILE_TABLE_BEGIN( s_profiles )
     PROFILE_LOAD( 1, 0, 77, 77, LOAD_SENSORS(IN_EXT_1, IN_EXT_2) )
@@ -168,13 +169,13 @@ MANUAL_END
 /* 현장 적재 판정 시험용. 음수 = 판정 없음(센서 묶음을 쓴다) */
 static int16_t s_load_site = -1;
 static int16_t site_load(void) { return s_load_site; }
-static const seq_site_t s_site = { s_seqs, sizeof(s_seqs) / sizeof(s_seqs[0]), s_acts, 1, s_calls, 3, s_profiles, 1, site_load };
+static const seq_site_t s_site = { s_seqs, sizeof(s_seqs) / sizeof(s_seqs[0]), s_acts, 1, s_calls, 4, s_profiles, 1, site_load };
 /* 후진 정지 FL(v0.63.0): 호기 AGV_ID = 프로파일 2 + STOP_BACK_FL, 호기 8 = 프로파일 3(표시 없음) */
 PROFILE_TABLE_BEGIN( s_profiles_fl )
     PROFILE( STOP_BACK_FL( 2 ), 0, AGV_ID, AGV_ID )
     PROFILE( 3, 0, 8, 8 )
 PROFILE_TABLE_END
-static const seq_site_t s_site_fl = { s_seqs, sizeof(s_seqs) / sizeof(s_seqs[0]), s_acts, 1, s_calls, 3, s_profiles_fl, 2, site_load };
+static const seq_site_t s_site_fl = { s_seqs, sizeof(s_seqs) / sizeof(s_seqs[0]), s_acts, 1, s_calls, 4, s_profiles_fl, 2, site_load };
 
 /* 태그 표 */
 static const tag_rule_t s_rules[] = {
@@ -242,6 +243,8 @@ static const tag_rule_t s_rules[] = {
     TAG( 56, 0, AGV_TURN( CW, 50, 0, 0 ) )
     TAG( 57, 0, AGV_TURN( CCW, 315, 0, 0, 0, ALIGN ) )
     TAG( 58, 0, AGV_TURN( CW, 50, 0, 1, 0, TAPE ) )
+    TAG( 59, 0, CALL( 3 ) )                                   /* 태그 처리 중 펄스(pulse_call) */
+    TAG( 60, 0, CALL( 3 ) )
     /* v0.58.0 정지가 진행 중에 읽은 태그: 정지·자동 출발·회전·시퀀스는 건너뛰고 출력·보고는 한다 */
     TAG( 200, 0, AGV_STOP( 30 ), AGV_AUTOSTART( 5 ), ACS_SEND( NEXT, 9 ) )
     TAG( 201, 0, AGV_TURN( CW, 90, 0, 1 ), OBS_ON )
@@ -1063,6 +1066,8 @@ static void test_compensate(void)
  * 실기는 eCAP ISR 이 motor_run 중에 stop_pulses 를 줄인다. 줄어든 거리를 새 정지로 보면 위치 정지가 틱마다 감속도 0 에서 다시 시작한다 */
 static void mid_pulse(void) { run_encoder(0, 20000); }
 
+/* mid 0 틱 사이, 1 틱 안(sys_host_mid), 2 태그 처리 안: 서는 중 틱마다 태그 59·60(CALL( 3 ) = 펄스)을 읽는다.
+ * tagact_run 이 정지 중 태그에서 거리를 견주는 사이(실기는 eCAP ISR)에 펄스가 든다 */
 static int16_t mid_stop(int mid, int n)   /* 정지를 건 뒤 n 틱 동안 줄인 지령 rpm */
 {
     int i;
@@ -1076,12 +1081,13 @@ static int16_t mid_stop(int mid, int n)   /* 정지를 건 뒤 n 틱 동안 줄�
     run_scan(1);
     assert(D.flag_stopping && (D.stop_pulses > n + 5));
     v = D.vin_out;
-    sys_host_mid = mid ? mid_pulse : 0;
+    sys_host_mid = (mid == 1) ? mid_pulse : 0;
     for (i = 0; i < n; i++) {
         host_sci_t *b = &host.sci[HAL_SCI_B];
         if (b->rx_pos == b->rx_len) { b->rx_len = b->rx_pos = 0; }
         guide_reply(0);
-        if (!mid) { run_encoder(0, 20000); }
+        if (mid == 2) { tag_frame(59 + (i & 1), '1', 0); }   /* 같은 번호가 이어지면 comm 이 거른다 */
+        if (mid == 0) { run_encoder(0, 20000); }
         run_encoder(1, 20000);
         tick();
         assert(stop_is_position(stop_reason()));
@@ -1092,13 +1098,16 @@ static int16_t mid_stop(int mid, int n)   /* 정지를 건 뒤 n 틱 동안 줄�
 
 static void test_stop_mid_pulse(void)
 {
-    int16_t d0 = mid_stop(0, 40), d1 = mid_stop(1, 40);
-    printf("  틱 안 펄스 위치 정지: 40틱 동안 지령 감속 %d(틱 사이) / %d(틱 안) rpm\n", d0, d1);
-    /* 고치기 전: 틱 안 펄스마다 다시 시작해 거의 줄지 않았다(109 / 0). 펄스가 든 때만큼(남은 거리 1펄스) 다르다 */
+    int16_t d0 = mid_stop(0, 40), d1 = mid_stop(1, 40), d2 = mid_stop(2, 40);
+    printf("  틱 안 펄스 위치 정지: 40틱 동안 지령 감속 %d(틱 사이) / %d(틱 안) / %d(태그 처리 안) rpm\n", d0, d1, d2);
+    /* 고치기 전: 틱 안 펄스마다 다시 시작해 거의 줄지 않았다(109 / 0). 펄스가 든 때만큼(남은 거리 1펄스) 다르다.
+     * 태그 처리 안(tagact.c 끝 비교를 != 로 되돌리면 0) */
     assert((d0 > 50) && (d1 >= d0 - d0 / 10) && (d1 <= d0 + d0 / 10));
+    assert((d2 >= d0 - d0 / 10) && (d2 <= d0 + d0 / 10));
     boot();
     printf("  stop mid pulse ok\n");
 }
+
 static void test_rfid_retry(void)
 {
     boot();
