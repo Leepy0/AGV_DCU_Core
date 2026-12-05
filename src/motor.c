@@ -508,6 +508,7 @@ void motor_drive_step(void)
     if (obs_sensor || D.pause_stop || D.cross_in_on || D.cross_out_on || D.ext_sen_on) {
         D.obs_on = 1;
         D.step = DRIVE_OBS_STOP;
+        D.risk_stop = 0;           /* 위험 감속을 그친다. 다시 달릴 때 편차가 크면 다시 든다 */
         if (D.pause_stop) {
             D.action_err = ERR_PAUSE;
         }
@@ -526,6 +527,10 @@ void motor_drive_step(void)
     }
 
     if ((D.action_err == ERR_OBSTACLE) && D.pause_stop) { D.action_err = ERR_CROSS_WAIT; }
+
+    /* 위험 감속(risk_stop 1)·재가속(2) 중 속도 지령(태그·ACS·교차선 찾기 등)이 단계를 DRIVE_CHANGE_SPEED 로
+     * 덮었으면 그 위험 단계로 되돌린다. 새 지령은 위험 단계가 목표(motor_hr_cmd)로 따른다 */
+    if (D.risk_stop && (D.step < DRIVE_RISK_STOP)) { D.step = (int16_t)(DRIVE_RISK_STOP - 1 + D.risk_stop); }
 
     if (!D.obs_on && !D.flag_stopping
         && ((D.step == DRIVE_CRUISE) || (D.step == DRIVE_CHANGE_SPEED) || (D.step == DRIVE_RISK_RESUME))) {
@@ -597,6 +602,7 @@ void motor_drive_step(void)
             D.guide_realign_cnt++;
             if (D.guide_realign_cnt >= GUIDE_REALIGN_TICKS) {
                 D.guide_realign_cnt = 0;
+                D.risk_stop = 2;
                 D.step = DRIVE_RISK_RESUME;
             }
         }

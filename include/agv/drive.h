@@ -161,7 +161,7 @@ typedef struct {
     int16_t obs_use;                 /* Flag_OBS_Sen_Use. 1 일 때만 쓴다. 0 끔, 2 끔(OBS_OFF_AUTO: run_seq_init·수동 전환이 1 로) */
     int16_t obs_on;                  /* nOBS_On_Flag */
     int16_t guide_realign_cnt;       /* gGuideRealign_Cnt */
-    int16_t risk_stop;               /* nGuide_Risk_Stop_Flag */
+    int16_t risk_stop;               /* nGuide_Risk_Stop_Flag. 1 위험 감속, 2 재가속(덮인 주행 단계를 motor.c 가 되돌린다). 0 아님 = 위험 감속 중 */
 
     /* 가이드 (guide 모듈이 채운다) */
     int16_t guide_pos;               /* Guide_ReadData */
