@@ -380,8 +380,10 @@ void steer_run(int16_t tuning_type)
         if (!param_quirk(QUIRK_DAMP_SIGN_OLD)) { rate_ff = -rate_ff; }
         if (smooth && !param_tst_steer_old) { hist_push(D.guide_pos, fast); }
 
-        /* 다른 선과 붙은 동안의 오차와 분기의 고정 편이 지령은 적분에 쌓지 않는다 */
-        if (!clear_integral && !D.flag_stopping && !stop_is_braking() && (D.guide_track == GUIDE_TRK_NORMAL) && (D.branch_start == 0)) {
+        /* 다른 선과 붙은 동안의 오차와 분기의 고정 편이 지령은 적분에 쌓지 않는다.
+         * 분기는 새 조향만: 예전 조향(QUIRK_STEER_STEP, 개발 이미지 TST 2·3)은 분기 중에도 쌓는다(v0.67.0·레거시와 같다) */
+        if (!clear_integral && !D.flag_stopping && !stop_is_braking() && (D.guide_track == GUIDE_TRK_NORMAL)
+            && ((D.branch_start == 0) || !smooth || param_tst_steer_old)) {
             i_candidate = s_steer.i_out + (D.p_ki * (float)D.p_err * geom * i_scale);
             unsat = p_out + i_candidate + rate_ff;
             /* 이미 포화된 출력을 더 미는 방향일 때만 적분을 멈춘다 */

@@ -572,25 +572,36 @@ int main(void)
 #endif
       (void)param_set(P_LEGACY_QUIRKS, 0); }
 
-    /* 분기 중에는 고정 편이 지령(오차 = p_cmd)을 적분에 쌓지 않는다: 출력이 비례항 그대로 */
-    { int k;
-      float o1;
-      setup();
-      D.vin_out = D.v_cmd = P.target_speed;
-      steer_run(1);
-      D.branch_start = 1;
-      D.p_cmd = 3;
-      steer_run(1);
-      o1 = D.p_pi_out;
-      assert(o1 > 100.0f);
-      for (k = 0; k < 100; k++) {
+    /* 분기 중에는 고정 편이 지령(오차 = p_cmd)을 적분에 쌓지 않는다: 출력이 비례항 그대로.
+     * 새 조향에서만: 예전 조향(c 1 레거시 QUIRK_STEER_STEP, c 2 개발 이미지 TST 2)은 쌓는다(v0.67.0·레거시와 같다) */
+    { int k, c;
+      for (c = 0; c < (AGV_DEV_TESTS ? 3 : 2); c++) {
+          float o1;
+#if AGV_DEV_TESTS
+          s_tst = (int16_t)((c == 2) ? 2 : 0);
+#endif
+          setup();
+          (void)param_set(P_LEGACY_QUIRKS, (c == 1) ? QUIRK_STEER_STEP : 0);
+          D.vin_out = D.v_cmd = P.target_speed;
           steer_run(1);
-          assert(D.p_pi_out == o1);
+          D.branch_start = 1;
+          D.p_cmd = 3;
+          steer_run(1);
+          o1 = D.p_pi_out;
+          assert(o1 > 100.0f);
+          for (k = 0; k < 100; k++) {
+              steer_run(1);
+              assert((c != 0) || (D.p_pi_out == o1));
+          }
+          assert((c == 0) || (D.p_pi_out > o1));
+#if AGV_DEV_TESTS
+          assert((steer_i_out() == 0.0f) == (c == 0));
+#endif
       }
 #if AGV_DEV_TESTS
-      assert(steer_i_out() == 0.0f);
+      s_tst = 2;
 #endif
-    }
+      (void)param_set(P_LEGACY_QUIRKS, 0); }
 
     /* 휠 간격은 조향 이득에 곱하지 않는다(v0.57.0): 60·80·122 cm 모두 같은 출력이다. LG 64(예전 휠 간격 스위치 비트)도 무시한다.
      * 편차 10단위(출력 변화 묶음 밖)에 지령을 9 옮겨 오차 1단위만 본다 */
