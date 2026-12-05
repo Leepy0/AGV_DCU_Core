@@ -1551,6 +1551,10 @@ static void test_tst(void)
     assert(param_set(P_DEV_TEST, 6) == 0);            /* 저장도 0 */
     ticks(100);
     assert(param_get(P_DEV_TEST) == 0 && param_tst == 0 && host.ee[PARAM_DEV_TEST_ADDR] == 0);
+    for (k = 4; k <= 8; k++) {                        /* RAM 에 바로 넣어도 0 */
+        assert(param_set(P_DEV_TEST, 11) == 0 && param_set_ram(P_DEV_TEST, k) == 0);
+        assert(param_get(P_DEV_TEST) == 0 && param_tst == 0);
+    }
     host.ee[PARAM_DEV_TEST_ADDR] = 10;
     boot_keys(KEY_MODE + KEY_SET, 1);                 /* 튜닝: 주행 시작 때 param_tst 0(TST 값은 그대로) */
     assert(tune_active() && param_tst == 10);

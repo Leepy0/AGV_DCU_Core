@@ -324,6 +324,8 @@ int16_t param_set_ram(uint16_t idx, int16_t value)
 {
 #if !AGV_DEV_TESTS
     if (idx == 59u) { return -1; }            /* 현장 이미지의 빈 번호(TST 는 개발 이미지에만). 읽으면 늘 0 */
+#else
+    if ((idx == P_DEV_TEST) && TST_GONE(value)) { value = 0; }   /* 지운 4~8 은 RAM 에 바로 넣어도 0(param_set 은 EEPROM 도 0) */
 #endif
     if ((idx == 0) || (idx >= P_COUNT) || !limit_ok(idx, value)) { return -1; }
     s_set[idx] = value;

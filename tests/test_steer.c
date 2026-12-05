@@ -58,7 +58,7 @@ static int16_t lead_run(int16_t slot, int16_t tst, int16_t raw, int16_t lg, cons
     int16_t i, k, t = 0;
     s_tst = tst;
     setup();
-    if (raw != 0) { assert((param_set_ram(P_DEV_TEST, raw) == 0) && (param_tst == raw)); }   /* 지운 4~8 을 RAM 에 바로(저장·부팅은 0) */
+    if (raw != 0) { assert((param_set_ram(P_DEV_TEST, raw) == 0) && (param_tst == 0)); }   /* 지운 4~8 은 RAM 에 바로 넣어도 0 */
     (void)param_set(P_LEGACY_QUIRKS, (int16_t)(QUIRK_STEER_STEP | lg));
     D.vin_out = D.v_cmd = D.last_input = P.target_speed;
     for (i = 0; i < nseg; i++) {
