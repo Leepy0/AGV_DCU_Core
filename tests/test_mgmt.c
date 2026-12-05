@@ -1,0 +1,403 @@
+/* test_mgmt.c - 관리 프레임('M') 읽기 명령 ID ST PG PI PR IO. hal/host 위에서 요청 → 10 ms 틱 → SCI-A 응답 */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "agv/acs.h"
+#include "agv/comm.h"
+#include "agv/drive.h"
+#include "agv/frame.h"
+#include "agv/io.h"
+#include "agv/ioport.h"
+#include "agv/mgmt.h"
+#include "agv/param.h"
+#include "agv/seq.h"
+#include "agv/site.h"
+#include "agv/storage.h"
+#include "agv/sys.h"
+#include "agv/ui.h"
+#include "agv/version.h"
+#include "hal_host.h"
+
+#define D agv_drive
+#define P param_dv
+#define AGV_ID 7
+#define STR2(x) #x
+#define STR(x)  STR2(x)
+
+void site_register(void) { param_default_type(0); }
+void site_manual(void) {}
+
+static void tick(void)
+{
+    int i;
+    for (i = 0; i < 5; i++) { sys_tick_2ms(); }
+    sys_scan();
+}
+static void ticks(int n) { while (n-- > 0) { tick(); } }
+
+static void boot(void)
+{
+    host_reset();
+    memset(&D, 0, sizeof(D));
+    sys_boot();
+    if (param_get(P_AGV_ID) != AGV_ID) {
+        param_store_set(&storage_queued);
+        (void)param_set(P_AGV_ID, AGV_ID);
+    }
+    ticks(60);
+    assert(sys_power_on());
+}
+
+static void feed_text(const char *body)     /* body = STX 다음 ~ BCC (정본 벡터 꼴) */
+{
+    size_t i;
+    sys_scia_rx(FRAME_STX);
+    for (i = 0; i < strlen(body); i++) { sys_scia_rx((uint16_t)(unsigned char)body[i]); }
+    sys_scia_rx(FRAME_ETX);
+}
+
+/* 요청 보내기. agv = 호기 두 글자("07", "**"), pl = 페이로드 바이트 */
+static void send_m(const char *agv, char msg, const char *cmd, const uint16_t *pl, uint16_t n)
+{
+    char b[96];
+    uint16_t f[96], i, len;
+
+    len = (uint16_t)sprintf(b, "M0%c%.2s%.2s%02X", msg, agv, cmd, (unsigned)n);
+    for (i = 0; i < n; i++) { len = (uint16_t)(len + sprintf(b + len, "%02X", (unsigned)pl[i])); }
+    for (i = 0; i < len; i++) { f[i] = (uint16_t)(unsigned char)b[i]; }
+    len = (uint16_t)(len + sprintf(b + len, "%04X ", (unsigned)frame_crc16(f, len)));
+    for (i = 0; i < len; i++) { f[i] = (uint16_t)(unsigned char)b[i]; }
+    b[len] = (char)frame_checksum(f, len);
+    b[len + 1] = 0;
+    feed_text(b);
+}
+
+/* SCI-A 로 나간 'M' 응답 */
+typedef struct { char msg, agv[3], cmd[3]; uint16_t n, pl[40]; } reply_t;
+
+static int hexv(uint16_t c) { return (c <= '9') ? (int)(c - '0') : (int)(c - 'A' + 10); }
+
+static int take_reply(reply_t *r)
+{
+    host_sci_t *a = &host.sci[HAL_SCI_A];
+    uint16_t i, k, len;
+
+    for (i = 0; i + 1u < a->tx_len; i++) {
+        if ((a->tx[i] != FRAME_STX) || (a->tx[i + 1u] != 'M')) { continue; }
+        r->n = (uint16_t)(hexv(a->tx[i + 8u]) * 16 + hexv(a->tx[i + 9u]));
+        len = (uint16_t)(FRAME_LEN_MGMT_MIN + 2u * r->n);
+        assert(i + len <= a->tx_len);
+        assert(a->tx[i + len - 1u] == FRAME_ETX && a->tx[i + len - 3u] == ' ');
+        assert(frame_checksum(&a->tx[i + 1u], (uint16_t)(len - 3u)) == a->tx[i + len - 2u]);
+        assert((uint16_t)((hexv(a->tx[i + len - 7u]) << 12) | (hexv(a->tx[i + len - 6u]) << 8)
+                          | (hexv(a->tx[i + len - 5u]) << 4) | hexv(a->tx[i + len - 4u]))
+               == frame_crc16(&a->tx[i + 1u], (uint16_t)(len - 8u)));
+        r->msg = (char)a->tx[i + 3u];
+        r->agv[0] = (char)a->tx[i + 4u]; r->agv[1] = (char)a->tx[i + 5u]; r->agv[2] = 0;
+        r->cmd[0] = (char)a->tx[i + 6u]; r->cmd[1] = (char)a->tx[i + 7u]; r->cmd[2] = 0;
+        for (k = 0; k < r->n; k++) {
+            r->pl[k] = (uint16_t)(hexv(a->tx[i + 10u + 2u * k]) * 16 + hexv(a->tx[i + 11u + 2u * k]));
+        }
+        a->tx_len = 0;
+        return 1;
+    }
+    a->tx_len = 0;
+    return 0;
+}
+
+/* 요청 하나 → 틱 → 응답. 응답이 없으면 0 */
+static int ask(const char *agv, char msg, const char *cmd, const uint16_t *pl, uint16_t n, reply_t *r)
+{
+    host.sci[HAL_SCI_A].tx_len = 0;
+    send_m(agv, msg, cmd, pl, n);
+    tick();
+    return take_reply(r);
+}
+
+static int16_t s16(const uint16_t *p) { return (int16_t)((p[0] << 8) | p[1]); }
+static uint32_t u32(const uint16_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
+
+static void ng_is(const reply_t *r, const char *cmd, uint16_t why)
+{
+    assert(strcmp(r->cmd, "NG") == 0 && r->n == 3u);
+    assert(r->pl[0] == (uint16_t)cmd[0] && r->pl[1] == (uint16_t)cmd[1] && r->pl[2] == why);
+}
+
+/* ---- 시험 ---- */
+
+/* 정본 벡터(tests/vectors/aft_frames.txt M_PR_11_1 → M_Pr_30) 그대로 */
+static void test_vector(void)
+{
+    static const char want[] = "M0107Pr02001E200A 2";
+    host_sci_t *a = &host.sci[HAL_SCI_A];
+    uint16_t i, s = 0;
+
+    boot();
+    (void)param_set_ram(P_SPEED_JOG, 30);
+    a->tx_len = 0;
+    feed_text("M0107PR020B01F5B6 F");
+    tick();
+    while ((s + 1u < a->tx_len) && ((a->tx[s] != FRAME_STX) || (a->tx[s + 1u] != 'M'))) { s++; }
+    assert(s + strlen(want) + 2u <= a->tx_len);
+    for (i = 0; i < strlen(want); i++) { assert(a->tx[s + 1u + i] == (uint16_t)want[i]); }
+    assert(a->tx[s + strlen(want) + 1u] == FRAME_ETX);
+    printf("  vector PR → Pr ok\n");
+}
+
+/* ID: 내 호기와 와일드카드 '**' 둘 다, 다른 호기·다른 명령의 와일드카드는 무응답(FT-37) */
+static void test_id(void)
+{
+    static const char ver[] = STR(AGV_CORE_VER);
+    char want[16];
+    reply_t r;
+    uint32_t err;
+
+    boot();
+    sprintf(want, "v%d_%d_%d", AGV_CORE_VER_MAJOR, AGV_CORE_VER_MINOR, AGV_CORE_VER_PATCH);
+    assert(strcmp(want, ver) == 0);                     /* 숫자 버전이 AGV_CORE_VER 와 같다 */
+
+    assert(ask("07", '3', "ID", 0, 0, &r));
+    assert(r.msg == '3' && strcmp(r.agv, "07") == 0 && strcmp(r.cmd, "Id") == 0 && r.n == 10u);
+    assert(r.pl[0] == AGV_CORE_VER_MAJOR && r.pl[1] == AGV_CORE_VER_MINOR && r.pl[2] == AGV_CORE_VER_PATCH);
+    assert(r.pl[3] == MGMT_SPEC_VERSION);
+    assert(r.pl[4] == (AGV_DEV_TESTS ? 1u : 0u));
+    assert(s16(&r.pl[5]) == param_get(P_VERSION));
+    assert(r.pl[7] == seq_profile());
+    assert(r.pl[8] == 16u);                             /* 가이드 16칸(응답 전) */
+    assert(r.pl[9] == AGV_ID);
+
+    assert(ask("**", 'A', "ID", 0, 0, &r));
+    assert(r.msg == 'A' && strcmp(r.agv, "07") == 0 && strcmp(r.cmd, "Id") == 0 && r.pl[9] == AGV_ID);
+    host.sci[HAL_SCI_A].tx_len = 0;
+    feed_text("M01**ID002CF8 2");                       /* 계획서 4.6절 와일드카드 벡터(앱과 같은 문자열) */
+    tick();
+    assert(take_reply(&r) && r.msg == '1' && strcmp(r.cmd, "Id") == 0);
+
+    err = frame_stat()->m_err;
+    assert(!ask("08", '4', "ID", 0, 0, &r));            /* 다른 호기 */
+    assert(!ask("**", '5', "ST", 0, 0, &r));   /* 와일드카드는 ID 만 */
+    assert(!ask("*7", '6', "ID", 0, 0, &r));
+    assert(frame_stat()->m_err == err + 3u);
+
+    {   /* ID 에 페이로드 → 거부 */
+        static const uint16_t x[1] = { 1 };
+        assert(ask("07", '7', "ID", x, 1, &r));
+        ng_is(&r, "ID", MGMT_NG_ARG);
+    }
+    assert(ask("07", '8', "ZZ", 0, 0, &r));
+    ng_is(&r, "ZZ", MGMT_NG_ARG);
+    printf("  ID · wildcard · NG ok\n");
+}
+
+static int has(const uint16_t *v, uint16_t n, uint16_t x)
+{
+    uint16_t i;
+    for (i = 0; i < n; i++) { if (v[i] == x) { return 1; } }
+    return 0;
+}
+
+/* PG: FND 묶음 순서 그대로, 메뉴 제외 8개 없음, 숨김 3개는 숨김 포함일 때만, 램프 셋은 LO 켜졌을 때만 */
+static void test_pg(void)
+{
+    static const uint16_t g3[] = { P_AGV_ID, P_WHEEL_DIA_MM, P_WHEEL_BASE_MM, P_GEAR_RATIO, P_AGV_TYPE,
+                                   P_STEER_KP, P_STEER_KI, P_SPEED_FF };
+    static const uint16_t gone[] = { P_STATION_NO, P_SWITCH_START_NUM, P_TAG_TYPE, P_CROSS_MODE,
+                                     P_TAG_DIGITS, P_GUIDE_CURVE_DETECT, P_BRANCH_MODE, P_OPT_FLAGS };
+    static const uint16_t hid[] = { P_AUTO_DRIVE_MODE, P_STEER_RPM_OFFSET, P_LEGACY_QUIRKS };
+    uint16_t all[128], n_all, g, h, i, lamp;
+    reply_t r;
+
+    boot();
+    for (lamp = 0; lamp < 2u; lamp++) {
+        (void)param_set_ram(P_LAMP_EXT_USE, (int16_t)lamp);
+        for (h = 0; h < 2u; h++) {
+            n_all = 0;
+            for (g = 1; g <= UI_GROUP_COUNT; g++) {
+                uint16_t pl[2];
+                pl[0] = g; pl[1] = h;
+                assert(ask("07", '1', "PG", pl, 2, &r));
+                assert(strcmp(r.cmd, "Pg") == 0 && r.n == r.pl[0] + 1u);
+                if (g == UI_GROUP_CAR) {
+                    assert(r.pl[0] == sizeof(g3) / sizeof(g3[0]));
+                    for (i = 0; i < r.pl[0]; i++) { assert(r.pl[1u + i] == g3[i]); }
+                }
+#if AGV_DEV_TESTS
+                if (g == UI_GROUP_SPEED) { assert(r.pl[1] == P_DEV_TEST); }   /* FND 와 같이 1 묶음 첫 칸 */
+#endif
+                for (i = 0; i < r.pl[0]; i++) {
+                    assert(!has(all, n_all, r.pl[1u + i]));
+                    all[n_all++] = r.pl[1u + i];
+                }
+            }
+            for (i = 0; i < sizeof(gone) / sizeof(gone[0]); i++) { assert(!has(all, n_all, gone[i])); }
+            for (i = 0; i < sizeof(hid) / sizeof(hid[0]); i++) { assert(has(all, n_all, hid[i]) == (int)h); }
+            for (i = UI_PARA_LAMP_FIRST; i <= UI_PARA_LAMP_LAST; i++) { assert(has(all, n_all, i) == (int)lamp); }
+        }
+    }
+    {
+        uint16_t pl[2] = { 0, 0 };
+        assert(ask("07", '2', "PG", pl, 2, &r)); ng_is(&r, "PG", MGMT_NG_ARG);
+        pl[0] = 6;
+        assert(ask("07", '2', "PG", pl, 2, &r)); ng_is(&r, "PG", MGMT_NG_ARG);
+        assert(ask("07", '2', "PG", pl, 1, &r)); ng_is(&r, "PG", MGMT_NG_ARG);
+    }
+    printf("  PG ok\n");
+}
+
+/* PI: 메뉴 전 번호(숨김·램프 포함)의 이름·자릿수·한계·기본값·지금 값이 FND 출처와 같다 */
+static void test_pi(void)
+{
+    uint16_t nums[128], n = 0, g, i;
+    reply_t r;
+
+    boot();
+    (void)param_set_ram(P_LAMP_EXT_USE, 1);
+    ui_lamp_ext_set(1, 12);
+    for (g = 1; g <= UI_GROUP_COUNT; g++) { n = (uint16_t)(n + ui_menu_group(g, 1, &nums[n], 64)); }
+    assert(n > 40u);
+    for (i = 0; i < n; i++) {
+        uint16_t pl[1], idx = nums[i], dig;
+        char c3[3];
+        int16_t lo, up;
+        pl[0] = idx;
+        assert(ask("07", 'B', "PI", pl, 1, &r));
+        assert(strcmp(r.cmd, "Pi") == 0 && r.n == 13u);
+        dig = ui_param_label(idx, c3);
+        assert(r.pl[0] == (uint16_t)c3[0] && r.pl[1] == (uint16_t)c3[1] && r.pl[2] == (uint16_t)c3[2]);
+        assert(c3[0] != ' ');
+        assert(r.pl[3] == dig);
+        ui_param_limits(idx, &lo, &up);
+        assert(s16(&r.pl[4]) == lo && s16(&r.pl[6]) == up);
+        assert(s16(&r.pl[8]) == param_default_value(idx));
+        assert(s16(&r.pl[10]) == ui_param_value(idx));
+        assert(r.pl[12] == (uint16_t)((ui_param_editable(idx) ? 0u : 1u) | (((lo > 10000) || (up > 10000)) ? 2u : 0u)));
+    }
+    {   /* 개별 값 */
+        uint16_t pl[1];
+        pl[0] = P_BUMPER_USE;                                /* BPS: 자리별 한계 10000~10055 */
+        assert(ask("07", 'C', "PI", pl, 1, &r));
+        assert(r.pl[0] == 'B' && r.pl[1] == 'P' && r.pl[2] == 'S' && r.pl[3] == 2u);
+        assert(s16(&r.pl[4]) == 10000 && s16(&r.pl[6]) == 10055 && s16(&r.pl[8]) == 11 && r.pl[12] == 2u);
+        pl[0] = P_VERSION;                                   /* V_: 읽기 전용 */
+        assert(ask("07", 'C', "PI", pl, 1, &r));
+        assert(r.pl[0] == 'V' && (r.pl[12] & 1u));
+        pl[0] = UI_PARA_LAMP_FIRST + 1u;                     /* 램프 R: 0~36, 지금 값 12 */
+        assert(ask("07", 'C', "PI", pl, 1, &r));
+        assert(r.pl[0] == 'R' && r.pl[1] == ' ' && r.pl[3] == 2u && s16(&r.pl[4]) == 0 && s16(&r.pl[6]) == 36);
+        assert(s16(&r.pl[8]) == 0 && s16(&r.pl[10]) == 12 && r.pl[12] == 0u);
+        pl[0] = P_AGV_TYPE;                                  /* AT: 기본값은 사이트가 준 값 */
+        assert(ask("07", 'C', "PI", pl, 1, &r));
+        assert(s16(&r.pl[8]) == 0);
+        pl[0] = 0;
+        assert(ask("07", 'D', "PI", pl, 1, &r)); ng_is(&r, "PI", MGMT_NG_ARG);
+        pl[0] = 200;
+        assert(ask("07", 'D', "PI", pl, 1, &r)); ng_is(&r, "PI", MGMT_NG_ARG);
+        pl[0] = 59;                                          /* 개발 이미지 TST, 현장 이미지 빈 번호 */
+        assert(ask("07", 'D', "PI", pl, 1, &r));
+#if AGV_DEV_TESTS
+        assert(strcmp(r.cmd, "Pi") == 0 && r.pl[0] == 'T' && r.pl[1] == 'S' && r.pl[2] == 'T');
+#else
+        ng_is(&r, "PI", MGMT_NG_ARG);
+#endif
+    }
+    printf("  PI ok (%u numbers)\n", (unsigned)n);
+}
+
+static void test_pr(void)
+{
+    uint16_t pl[2], i;
+    reply_t r;
+
+    boot();
+    (void)param_set_ram(P_SPEED_HIGH, 41);
+    (void)param_set_ram(P_BAT_OFFSET_DV, -3);
+    pl[0] = 1; pl[1] = 15;
+    assert(ask("07", '9', "PR", pl, 2, &r));
+    assert(strcmp(r.cmd, "Pr") == 0 && r.n == 30u);
+    for (i = 0; i < 15u; i++) { assert(s16(&r.pl[2u * i]) == param_get(1u + i)); }
+    assert(s16(&r.pl[0]) == 41 && s16(&r.pl[2u * (P_BAT_OFFSET_DV - 1)]) == -3);
+    ui_lamp_ext_set(2, 5);
+    pl[0] = UI_PARA_LAMP_FIRST; pl[1] = 3;
+    assert(ask("07", '9', "PR", pl, 2, &r));
+    assert(r.n == 6u && s16(&r.pl[4]) == 5);
+    pl[0] = 1; pl[1] = 0;
+    assert(ask("07", '9', "PR", pl, 2, &r)); ng_is(&r, "PR", MGMT_NG_ARG);
+    pl[1] = 16;
+    assert(ask("07", '9', "PR", pl, 2, &r)); ng_is(&r, "PR", MGMT_NG_ARG);
+    pl[0] = 250; pl[1] = 10;                                 /* 255 를 넘는다 */
+    assert(ask("07", '9', "PR", pl, 2, &r)); ng_is(&r, "PR", MGMT_NG_ARG);
+    printf("  PR ok\n");
+}
+
+static void test_io(void)
+{
+    reply_t r;
+
+    boot();
+    io_out(OUT_LAMP_Y, 1);
+    io_out(OUT_EXT_3, 1);
+    assert(ask("07", 'E', "IO", 0, 0, &r));
+    assert(strcmp(r.cmd, "Io") == 0 && r.n == 15u);
+    assert(u32(&r.pl[0]) == io_in_mask());
+    assert(r.pl[4] == (uint16_t)(io_in(IN_AMP_L_OVERLOAD) | (io_in(IN_AMP_R_OVERLOAD) << 1)));
+    assert(u32(&r.pl[5]) == io_out_mask());
+    assert(r.pl[9] == (D.sound_on ? 1u : 0u));
+    assert(u32(&r.pl[10]) == 0u);                            /* 강제 마스크: 출력 시험 전 0 */
+    assert(r.pl[14] == io_test_ext_board());
+    printf("  IO ok\n");
+}
+
+static void stopping(void)
+{
+    D.flag_stopping = 1;
+    D.stop_pulses = (int16_t)(P.one_length_pulse * 1234.0f);   /* 약 123 cm */
+}
+
+/* ST 29바이트: 순서·출처 (AFT 계획서 4.7절) */
+static void test_st(void)
+{
+    reply_t r;
+    uint16_t i;
+
+    boot();
+    (void)acs_station_push(12);
+    for (i = 0; i < 4u; i++) { comm_tag_restore(i, 'T', (int16_t)(100 + i)); }
+    assert(ask("07", 'F', "ST", 0, 0, &r));
+    assert(strcmp(r.cmd, "St") == 0 && r.n == 29u);
+    assert(r.pl[0] == 0u);                                   /* 자동 */
+    assert(r.pl[1] == (uint16_t)((D.flag_run ? 1u : 0u) | (D.flag_stopping ? 2u : 0u) | (D.estop ? 8u : 0u)
+                                 | (D.obs_f ? 16u : 0u) | (D.obs_b ? 32u : 0u) | (D.stop_sw ? 64u : 0u)
+                                 | (param_profile_empty() ? 128u : 0u)));
+    assert(r.pl[2] == 0u);                                   /* 시퀀스 없음 */
+    assert(s16(&r.pl[3]) == 0);                              /* 서 있다 */
+    assert(r.pl[5] == (uint16_t)param_active(P_SPEED_HIGH));
+    assert(s16(&r.pl[6]) == D.system_err && s16(&r.pl[8]) == D.stop_err && s16(&r.pl[10]) == D.action_err);
+    assert(s16(&r.pl[12]) == 12);                            /* 스테이션 큐 첫 칸 */
+    assert(s16(&r.pl[14]) == 0);                             /* 태그 수: 출처 없음, 0 */
+    assert(s16(&r.pl[16]) == param_get(P_BAT_DV) && r.pl[18] == (uint16_t)param_get(P_BAT_PERCENT));
+    assert(s16(&r.pl[19]) == 0);                             /* 정지 진행 없음 */
+    for (i = 0; i < 4u; i++) { assert(s16(&r.pl[21u + 2u * i]) == 100 + (int16_t)i); }
+
+    acs_station_reset();
+    sys_host_mid = stopping;                                 /* 서 있는 차는 틱마다 정지 표시를 지운다: 틱 안에서 다시 건다 */
+    assert(ask("07", 'F', "ST", 0, 0, &r));
+    sys_host_mid = 0;
+    assert(s16(&r.pl[12]) == 0);                             /* 큐 빔 = 0 */
+    assert(r.pl[1] & 2u);
+    assert(s16(&r.pl[19]) >= 122 && s16(&r.pl[19]) <= 123);
+    printf("  ST ok\n");
+}
+
+int main(void)
+{
+    setvbuf(stdout, 0, _IONBF, 0);
+    test_vector();
+    test_id();
+    test_pg();
+    test_pi();
+    test_pr();
+    test_io();
+    test_st();
+    printf("test_mgmt ok\n");
+    return 0;
+}

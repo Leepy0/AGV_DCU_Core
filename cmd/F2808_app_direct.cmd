@@ -32,6 +32,7 @@ SECTIONS
 
    .stack      : > RAMM0,      PAGE = 1
    .bss        : > RAMM1,      PAGE = 1
+   mgmt_ram    : > RAMM1,      PAGE = 1   /* 관리 프레임('M') 응답 버퍼(mgmt.c). .ebss(RAML1) 여유가 적어 큰 모델에서 비는 RAMM1 에 둔다 */
    .ebss       : > RAML1,      PAGE = 1
    .sysmem     : > RAMH0,      PAGE = 1
    .esysmem    : > RAMH0,      PAGE = 1

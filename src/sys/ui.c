@@ -153,6 +153,11 @@ void    ui_lamp_ext_set(uint16_t i, int16_t v) { s_ui.lamp_ext[i] = v; }
 uint16_t ui_param_label(uint16_t idx, char *c3)
 {
     const para_view_t *v = &s_view[(idx < P_COUNT) ? idx : 0u];
+    if ((idx >= UI_PARA_LAMP_FIRST) && (idx <= UI_PARA_LAMP_LAST)) {   /* 화면은 첫 칸 글자 + 값 2자리 */
+        c3[0] = s_lamp_name[idx - UI_PARA_LAMP_FIRST];
+        c3[1] = c3[2] = ' ';
+        return 2;
+    }
     c3[0] = v->c[0];
     c3[1] = v->c[1];
     c3[2] = v->c[2];
@@ -345,10 +350,31 @@ static void menu_load(void)
 
 static int16_t group_first(int16_t g) { return (g > 1) ? s_group_end[g - 2] : 0; }
 
-static int16_t menu_visible(int16_t m)
+static int16_t menu_shown(int16_t m, uint16_t hidden)
 {
     if ((s_menu[m] >= UI_PARA_LAMP_FIRST) && (param_get(P_LAMP_EXT_USE) == 0)) { return 0; }
-    return (m < MENU_HIDDEN_FIRST) || s_ui.show_hidden;
+    return (m < MENU_HIDDEN_FIRST) || (hidden != 0u);
+}
+static int16_t menu_visible(int16_t m) { return menu_shown(m, s_ui.show_hidden); }
+
+uint16_t ui_menu_group(uint16_t group, uint16_t hidden, uint16_t *out, uint16_t cap)
+{
+    int16_t m;
+    uint16_t n = 0;
+
+    if ((group < 1u) || (group > UI_GROUP_COUNT)) { return 0; }
+    for (m = group_first((int16_t)group); (m < s_group_end[group - 1u]) && (n < cap); m++) {
+        if (menu_shown(m, hidden)) { out[n++] = s_menu[m]; }
+    }
+    return n;
+}
+
+int16_t ui_param_value(uint16_t idx) { return para_value((int16_t)idx); }
+void    ui_param_limits(uint16_t idx, int16_t *low, int16_t *up) { para_limits((int16_t)idx, low, up); }
+int16_t ui_param_editable(uint16_t idx)
+{
+    return (idx <= PARA_EDIT_LAST) || ((idx >= P_GUIDE_DIST_MM) && (idx < P_COUNT))
+        || ((idx >= UI_PARA_LAMP_FIRST) && (idx <= UI_PARA_LAMP_LAST));
 }
 
 /* 목록에서 위아래. 묶음 안에서 돈다. 묶음 첫 칸은 늘 보인다 */
@@ -506,8 +532,7 @@ static void key_set(void)
         commit();
     }
     else {
-        s_ui.edit = (s_ui.para <= PARA_EDIT_LAST) || ((s_ui.para >= P_GUIDE_DIST_MM) && (s_ui.para < P_COUNT))
-                 || (s_ui.para >= UI_PARA_LAMP_FIRST);
+        s_ui.edit = ui_param_editable((uint16_t)s_ui.para);
         if ((int16_t)para_digits(s_ui.para) < s_ui.place) { s_ui.place = 1; }
     }
 }

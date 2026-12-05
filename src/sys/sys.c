@@ -14,6 +14,7 @@
 #include "agv/ioport.h"
 #include "agv/link.h"
 #include "agv/log.h"
+#include "agv/mgmt.h"
 #include "agv/motor.h"
 #include "agv/param.h"
 #include "agv/run.h"
@@ -152,6 +153,7 @@ static void scan_10ms(void)
             s_power_on = 1;
         }
     }
+    mgmt_poll();                   /* 'M' 응답: 이번 틱 계산이 끝난 뒤라 'ST' 가 action_err 등 지금 값을 본다 */
     acs_schedule();
     io_write();
 }

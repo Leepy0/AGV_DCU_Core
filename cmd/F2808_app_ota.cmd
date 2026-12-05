@@ -36,6 +36,7 @@ SECTIONS
    .ebss       : > RAML1,      PAGE = 1
    .esysmem    : > RAMH0,      PAGE = 1
    .bss        : > RAMM1,      PAGE = 1
+   mgmt_ram    : > RAMM1,      PAGE = 1   /* 관리 프레임('M') 응답 버퍼(mgmt.c). .ebss(RAML1) 여유가 적어 큰 모델에서 비는 RAMM1 에 둔다 */
    .const      : > FLASHAPP,   PAGE = 0
    .sysmem     : > RAMH0,      PAGE = 1
    test_keep   : { *(test_keep) . = 0xA40; *(test_keep_add) *(test_keep_rpm) *(test_keep_bld) *(curvelog_ram) *(gscan_ram) } > RAMH0, PAGE = 1   /* 시험 결과. codestart 가 지우지 않아 리셋에 남는다.

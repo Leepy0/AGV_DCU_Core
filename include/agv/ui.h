@@ -35,6 +35,11 @@ uint16_t ui_param_label(uint16_t idx, char *c3);   /* 파라미터 화면 이름
 void     ui_param_text(uint16_t idx, int16_t v, char *c);   /* 파라미터 화면과 같은 5글자('0'~'9', 'A'~'Z', '-', ' ', '_') */
 int16_t  ui_para_number(void);
 uint16_t ui_key(void);                 /* 지금 눌린 키 값 */
+/* 관리 프로토콜('M' PG·PI·PR)용. FND 파라미터 화면과 같은 출처 */
+uint16_t ui_menu_group(uint16_t group, uint16_t hidden, uint16_t *out, uint16_t cap);   /* 묶음 1~5 의 번호, FND 순서. hidden 1 = 숨김 3개 포함. 반환 = 개수 */
+int16_t  ui_param_value(uint16_t idx);                  /* 지금 값. 램프 91~93 포함 */
+void     ui_param_limits(uint16_t idx, int16_t *low, int16_t *up);
+int16_t  ui_param_editable(uint16_t idx);               /* FND 에서 SET 으로 편집할 수 있는가 */
 int16_t  ui_lamp_ext(uint16_t i);
 void     ui_lamp_ext_set(uint16_t i, int16_t value);
 #endif

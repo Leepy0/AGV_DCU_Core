@@ -8,7 +8,10 @@
 #ifndef AGV_VERSION_H
 #define AGV_VERSION_H
 
-#define AGV_CORE_VER           v0_68_1    /* 태그 이름의 점을 밑줄로. 릴리스마다 여기만 바꾼다 */
+#define AGV_CORE_VER           v0_68_1    /* 태그 이름의 점을 밑줄로. 릴리스마다 여기와 아래 세 줄을 바꾼다 */
+#define AGV_CORE_VER_MAJOR     0          /* 같은 버전의 숫자: 관리 'ID' 응답. AGV_CORE_VER 와 함께 바꾼다(test_mgmt 가 맞춰 본다) */
+#define AGV_CORE_VER_MINOR     68
+#define AGV_CORE_VER_PATCH     1
 
 #define AGV_VER_CAT2(a, b)     a##_##b
 #define AGV_VER_CAT(a, b)      AGV_VER_CAT2(a, b)

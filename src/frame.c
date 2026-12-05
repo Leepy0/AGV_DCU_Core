@@ -282,6 +282,12 @@ frame_ev_t frame_feed(uint16_t byte)
     return FRAME_EV_NONE;
 }
 
+/* 호기 와일드카드: 'ID' 명령만. 다른 명령은 호기 엄격 일치 */
+static int16_t mgmt_any_id(const uint16_t *b)
+{
+    return (b[4] == FRAME_MGMT_ANY_ID) && (b[5] == FRAME_MGMT_ANY_ID) && (b[6] == 'I') && (b[7] == 'D');
+}
+
 /* 대기 'M' 의 길이·BCC·MsgID·ID·LEN·16진·CRC16 검사 (주 루프) */
 static int16_t mgmt_ok(const uint16_t *b, uint16_t n)
 {
@@ -290,7 +296,7 @@ static int16_t mgmt_ok(const uint16_t *b, uint16_t n)
     if ((n < FRAME_LEN_MGMT_MIN) || (n > FRAME_LEN_MGMT_MAX) || (((n - FRAME_LEN_MGMT_MIN) & 1u) != 0u)) { return 0; }
     if ((b[n - 3u] != ' ') || (frame_checksum(&b[1], (uint16_t)(n - 3u)) != b[n - 2u])) { return 0; }
     /* [2] PAN: 값 무시 */
-    if (!is_hex_upper(b[3]) || !agv_id_matches(b)) { return 0; }
+    if (!is_hex_upper(b[3]) || !(agv_id_matches(b) || mgmt_any_id(b))) { return 0; }
     if (hex_read(&b[8], 2) != (int32_t)nbytes) { return 0; }
     for (i = 10; i < 10u + 2u * nbytes; i++) {
         if (!is_hex_upper(b[i])) { return 0; }

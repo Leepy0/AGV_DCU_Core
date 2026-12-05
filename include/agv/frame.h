@@ -19,6 +19,7 @@
 #define FRAME_MGMT_PAYLOAD_MAX 32                              /* 페이로드 바이트 상한 */
 #define FRAME_LEN_MGMT_MIN     17                              /* 페이로드 0 */
 #define FRAME_LEN_MGMT_MAX     (FRAME_LEN_MGMT_MIN + 2 * FRAME_MGMT_PAYLOAD_MAX)   /* 81 */
+#define FRAME_MGMT_ANY_ID      '*'    /* 'M' CMD 'ID' 만: 호기 자리 "**" = 아무 호기(호기 모를 때 탐색). 응답은 내 호기 */
 
 typedef enum {
     FRAME_EV_NONE = 0,   /* 더 받아야 한다 */

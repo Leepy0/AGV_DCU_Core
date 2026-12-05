@@ -107,6 +107,14 @@ static const extra_t *extra_find(uint16_t i)
     return 0;
 }
 
+int16_t param_default_value(uint16_t idx)
+{
+    const extra_t *e = extra_find(idx);
+    if (e != 0) { return e->def; }
+    if (idx == P_AGV_TYPE) { return s_default_type; }
+    return ((idx >= 1u) && (idx <= P_SAVED_LAST)) ? s_defaults[idx - 1u] : 0;
+}
+
 static int16_t limit_ok(uint16_t i, int16_t v)
 {
     int16_t p;
