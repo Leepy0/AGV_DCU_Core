@@ -1427,7 +1427,7 @@ static void boot_keys(uint16_t keys, int keep);
 /* TST 임시 시험: EEPROM 85 에 남아 부팅 뒤 되살아난다(v0.64.0 까지 쓰던 82 는 읽지 않는다). K_P·K_I·FF 원래 값은 그대로 둔다.
  * 0 기본(두 깃발 0: 속도 루프·끝 처리 A+B·속도 비례, K_P·K_I 0 = 60·5), 1 새 조향 + 예전 속도 루프,
  * 2 예전(두 깃발 1: 예전 속도 루프·끝 감쇠, 속도 비례 없음, K_P·K_I 0 = 자동 이득), 3 예전 조향 + 새 속도 루프,
- * 4~8 긴 차 사행 시험, 9 조향 여유 확보 끔(두 깃발 0, param_tst 로 고른다. 튜닝 주행은 param_tst 0) */
+ * 4~8 빈 번호(지운 시험: 저장·부팅 때 0), 9 조향 여유 확보 끔(두 깃발 0, param_tst 로 고른다. 튜닝 주행은 param_tst 0) */
 static void test_tst(void)
 {
     char c[5];
@@ -1448,8 +1448,9 @@ static void test_tst(void)
         assert((param_set_ram(P_STEER_KP, (int16_t)(k ? 0 : 45)) == 0) && (param_set_ram(P_STEER_KI, (int16_t)(k ? 0 : 3)) == 0));
         for (t = 0; t <= 10; t++) {
             int16_t so = (int16_t)((t == 2) || (t == 3)), vo = (int16_t)((t == 1) || (t == 2));   /* 예전 조향, 예전 속도 루프 */
+            int16_t g = (int16_t)(((t >= 4) && (t <= 8)) ? 0 : t);                               /* 지운 4~8 은 0 으로 저장 */
             assert(param_set(P_DEV_TEST, t) == 0);
-            assert(param_tst == t && param_tst_steer_old == so && param_tst_speed_old == vo && param_get(P_OPT_FLAGS) == 0);
+            assert(param_tst == g && param_get(P_DEV_TEST) == g && param_tst_steer_old == so && param_tst_speed_old == vo && param_get(P_OPT_FLAGS) == 0);
             assert(param_get(P_STEER_KP) == (k ? 0 : 45) && param_get(P_STEER_KI) == (k ? 0 : 3));   /* 파라미터 칸은 그대로 */
             assert(param_gain(P_STEER_KP) == (k ? (so ? 0 : 60) : 45) && D.p_kp == (float)param_gain(P_STEER_KP));
             assert(param_gain(P_STEER_KI) == (k ? (so ? 0 : 5) : 3) && D.p_ki == (float)param_gain(P_STEER_KI) * 0.1f);
@@ -1477,17 +1478,21 @@ static void test_tst(void)
     host.ee[PARAM_DEV_TEST_ADDR] = 9;                 /* 9(조향 여유 확보 끔)도 되살아난다 */
     boot_keys(0, 1);
     assert(param_get(P_DEV_TEST) == 9 && param_tst == 9 && !param_tst_steer_old && !param_tst_speed_old);
-    for (k = 4; k <= 8; k += 4) {                     /* 새 번지에 이 이미지가 쓴 4·8 은 되살아난다 */
+    for (k = 4; k <= 8; k++) {                        /* 예전 이미지(v0.65.0~v0.67.0)가 85 에 남긴 4~8: 부팅 때 0, EEPROM 도 0 */
         host.ee[PARAM_DEV_TEST_ADDR] = (uint16_t)k;
         boot_keys(0, 1);
-        assert(param_get(P_DEV_TEST) == k && param_tst == k && !param_tst_steer_old && !param_tst_speed_old);
+        assert(param_get(P_DEV_TEST) == 0 && param_tst == 0 && !param_tst_steer_old && !param_tst_speed_old && host.ee[PARAM_DEV_TEST_ADDR] == 0);
     }
+    assert(param_set(P_DEV_TEST, 6) == 0);            /* 저장도 0 */
+    ticks(100);
+    assert(param_get(P_DEV_TEST) == 0 && param_tst == 0 && host.ee[PARAM_DEV_TEST_ADDR] == 0);
+    host.ee[PARAM_DEV_TEST_ADDR] = 10;
     boot_keys(KEY_MODE + KEY_SET, 1);                 /* 튜닝: 주행 시작 때 param_tst 0(TST 값은 그대로) */
-    assert(tune_active() && param_tst == 8);
+    assert(tune_active() && param_tst == 10);
     D.flag_ready = 1;
     guide_reply(0);
     tick();
-    assert(D.flag_run && param_tst == 0 && param_get(P_DEV_TEST) == 8);
+    assert(D.flag_run && param_tst == 0 && param_get(P_DEV_TEST) == 10);
     assert(motor_hr_off == 1);                        /* 튜닝 주행은 조향 여유 확보도 끈다(sys.c 매 틱) */
     host.ee[PARAM_DEV_TEST_ADDR] = 3;                /* 3 은 예전 조향 + 새 속도 루프로 되살아난다 */
     boot_keys(0, 1);
@@ -1501,11 +1506,11 @@ static void test_tst(void)
     run_scan(20);
     assert(D.flag_run && param_tst_steer_old && param_tst_speed_old);
     boot();
-    assert(param_set(P_DEV_TEST, 5) == 0);
+    assert(param_set(P_DEV_TEST, 9) == 0);
     param_tst = 0;
     ticks(120);
     drive_up();
-    assert(D.flag_run && param_tst == 5 && motor_hr_off == 0);   /* 평소 주행은 다시 건다 */
+    assert(D.flag_run && param_tst == 9 && motor_hr_off == 0);   /* 평소 주행은 다시 건다 */
     (void)param_set(P_DEV_TEST, 0);
     {   /* 조향 여유 확보 저장값: 부팅이 t1 기준값(111 최고 rpm, 119 전압)을 검사 칸(110)이 맞고 범위(500~6000, 200~300) 안일 때만 넣는다 */
         static const struct { int16_t top, bat; int good, ok; } bc[5] = {

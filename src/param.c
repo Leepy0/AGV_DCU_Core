@@ -44,7 +44,8 @@ int16_t param_digit(int16_t value, int16_t place)
 int16_t param_get(uint16_t idx)        { return (idx < P_COUNT) ? s_set[idx] : 0; }
 
 #if AGV_DEV_TESTS
-/* TST(param.h): 0 기본(현장 이미지와 같다), 1 새 조향 + 예전 속도 루프, 2 예전(53차 TST 0), 3 예전 조향 + 새 속도 루프, 4~8 긴 차 사행 시험, 9 조향 여유 확보 끔, 10 회전 기록(제어는 0 과 같다) */
+/* TST(param.h): 0 기본(현장 이미지와 같다), 1 새 조향 + 예전 속도 루프, 2 예전(53차 TST 0), 3 예전 조향 + 새 속도 루프, 4~8 빈 번호, 9 조향 여유 확보 끔, 10 회전 기록(제어는 0 과 같다) */
+#define TST_GONE(v) (((v) >= 4) && ((v) <= 8))      /* 지운 4~8(v0.65.0 긴 차 사행 시험): 저장 값은 0 으로 */
 int16_t param_tst_steer_old;
 int16_t param_tst_speed_old;
 int16_t param_tst;
@@ -334,6 +335,9 @@ int16_t param_set_ram(uint16_t idx, int16_t value)
 int16_t param_set(uint16_t idx, int16_t value)
 {
     int16_t los_cut = 0;
+#if AGV_DEV_TESTS
+    if ((idx == P_DEV_TEST) && TST_GONE(value)) { value = 0; }
+#endif
     if ((idx == P_SPEED_LOW) && limit_ok(idx, value) && (value > s_set[P_SPEED_HIGH])) { value = s_set[P_SPEED_HIGH]; }
     if (param_set_ram(idx, value) != 0) { return -1; }
     if ((idx == P_SPEED_HIGH) && (s_set[P_SPEED_LOW] > value)) {
@@ -356,6 +360,10 @@ static void after_load(void)
     D.p_kp = (float)param_gain(P_STEER_KP);
     D.p_ki = (float)param_gain(P_STEER_KI) * 0.1f;
 #if AGV_DEV_TESTS
+    if (TST_GONE(s_set[P_DEV_TEST])) {      /* 예전 이미지가 85 에 남긴 4~8: 되돌린 이미지에서도 다시 걸리지 않게 EEPROM 도 0 */
+        s_set[P_DEV_TEST] = 0;
+        s_store->write(PARAM_DEV_TEST_ADDR, 0);
+    }
     param_tst_apply();
 #endif
     /* 특정 차종군은 자동 주행 모드를 강제하고 저장한다 (AGV_Type_Mode == 60) */
