@@ -1010,6 +1010,47 @@ static void test_compensate(void)
     assert(D.stop_pulses == (int16_t)(len - 11));
     printf("  compensate ok\n");
 }
+
+/* 정지 거리를 세는 바퀴(전진 왼쪽)의 펄스가 틱 안(run_coordinate 끝 ~ run_seq 끝, 정지 요청 판단 사이)에 든다.
+ * 실기는 eCAP ISR 이 motor_run 중에 stop_pulses 를 줄인다. 줄어든 거리를 새 정지로 보면 위치 정지가 틱마다 감속도 0 에서 다시 시작한다 */
+static void mid_pulse(void) { run_encoder(0, 20000); }
+
+static int16_t mid_stop(int mid, int n)   /* 정지를 건 뒤 n 틱 동안 줄인 지령 rpm */
+{
+    int i;
+    int16_t v;
+
+    boot();
+    (void)param_set(P_STOP_LEN_MM, 500);
+    drive_up();
+    run_scan(300);
+    tag_frame(1, '1', 0);                   /* AGV_STOP: 태그 위치 정지 */
+    run_scan(1);
+    assert(D.flag_stopping && (D.stop_pulses > n + 5));
+    v = D.vin_out;
+    sys_host_mid = mid ? mid_pulse : 0;
+    for (i = 0; i < n; i++) {
+        host_sci_t *b = &host.sci[HAL_SCI_B];
+        if (b->rx_pos == b->rx_len) { b->rx_len = b->rx_pos = 0; }
+        guide_reply(0);
+        if (!mid) { run_encoder(0, 20000); }
+        run_encoder(1, 20000);
+        tick();
+        assert(stop_is_position(stop_reason()));
+    }
+    sys_host_mid = 0;
+    return (int16_t)(v - D.vin_out);
+}
+
+static void test_stop_mid_pulse(void)
+{
+    int16_t d0 = mid_stop(0, 40), d1 = mid_stop(1, 40);
+    printf("  틱 안 펄스 위치 정지: 40틱 동안 지령 감속 %d(틱 사이) / %d(틱 안) rpm\n", d0, d1);
+    /* 고치기 전: 틱 안 펄스마다 다시 시작해 거의 줄지 않았다(109 / 0). 펄스가 든 때만큼(남은 거리 1펄스) 다르다 */
+    assert((d0 > 50) && (d1 >= d0 - d0 / 10) && (d1 <= d0 + d0 / 10));
+    boot();
+    printf("  stop mid pulse ok\n");
+}
 static void test_rfid_retry(void)
 {
     boot();
@@ -5414,6 +5455,7 @@ int main(void)
     test_rx_tag_reader();
     test_tag_cond();
     test_compensate();
+    test_stop_mid_pulse();
     test_rfid_retry();
     test_cross();
     test_cross_out();

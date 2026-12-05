@@ -12,4 +12,7 @@ void     sys_scan(void);     /* 메인 루프 한 번 */
 uint16_t sys_overrun(void);
 uint16_t sys_ticks(void);    /* 2 ms 카운터 */
 int      sys_power_on(void); /* gPowerOnPulse */
+#ifdef AGV_HOST_BUILD
+extern void (*sys_host_mid)(void);   /* 시험 전용: 10 ms 작업의 motor_run 뒤·run_seq 앞에 부른다 */
+#endif
 #endif

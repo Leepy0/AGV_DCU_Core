@@ -633,8 +633,8 @@ int tagact_run(uint16_t tag)
     irq = hal_irq_save();
     D.straight_cnt = 0;
     hal_irq_restore(irq);
-    /* 이 태그로 새 정지가 시작될 때만 요청한다 */
-    if (D.flag_stopping && (!was_stopping || (prev_len != D.stop_pulses))) { stop_request_tag(); }
+    /* 이 태그로 새 정지가 시작될 때만 요청한다. 거리 비교는 늘었을 때만: 그 사이 엔코더 ISR 이 줄인 것은 새 정지가 아니다 */
+    if (D.flag_stopping && (!was_stopping || (D.stop_pulses > prev_len))) { stop_request_tag(); }
     return started;
 }
 

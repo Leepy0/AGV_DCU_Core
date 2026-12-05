@@ -39,6 +39,10 @@ enum { IO_TEST_NONE = 0, IO_TEST_WAIT, IO_TEST_ON };
 static volatile uint16_t s_ticks, s_tick10;
 static uint16_t s_phase, s_scans, s_power_on, s_alive, s_overrun, s_io_test;
 
+#ifdef AGV_HOST_BUILD
+void (*sys_host_mid)(void);
+#endif
+
 uint16_t sys_overrun(void)  { return s_overrun; }
 uint16_t sys_ticks(void)    { return s_ticks; }
 int      sys_power_on(void) { return s_power_on != 0u; }
@@ -120,6 +124,9 @@ static void scan_10ms(void)
         motor_hr_off = (int16_t)tune_active();   /* 튜닝 주행(t1 최고 rpm 등)은 속도를 스스로 정한다: 조향 여유 확보 끔 */
 #endif
         motor_run();
+#ifdef AGV_HOST_BUILD
+        if (sys_host_mid != 0) { sys_host_mid(); }   /* 시험: 이 틱 안(정지 요청 판단 사이)에 든 엔코더 ISR */
+#endif
         run_seq();
         tagact_tick();             /* 센서 정지(AGV_STOP( …, FROM_SENSOR )). site_manual 의 사이트 센서 정지와 같은 자리 */
         site_manual();
