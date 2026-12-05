@@ -1427,7 +1427,7 @@ static void boot_keys(uint16_t keys, int keep);
 /* TST 임시 시험: EEPROM 85 에 남아 부팅 뒤 되살아난다(v0.64.0 까지 쓰던 82 는 읽지 않는다). K_P·K_I·FF 원래 값은 그대로 둔다.
  * 0 기본(두 깃발 0: 속도 루프·끝 처리 A+B·속도 비례, K_P·K_I 0 = 60·5), 1 새 조향 + 예전 속도 루프,
  * 2 예전(두 깃발 1: 예전 속도 루프·끝 감쇠, 속도 비례 없음, K_P·K_I 0 = 자동 이득), 3 예전 조향 + 새 속도 루프,
- * 4~8 빈 번호(지운 시험: 저장·부팅 때 0), 9 조향 여유 확보 끔(두 깃발 0, param_tst 로 고른다. 튜닝 주행은 param_tst 0) */
+ * 4~8 빈 번호(지운 시험: 저장·부팅 때 0), 9 조향 여유 확보 끔(두 깃발 0, param_tst 로 고른다. 튜닝 주행은 param_tst 0), 11·12 앞섬 보상(steer.c lead) */
 static void test_tst(void)
 {
     char c[5];
@@ -1441,12 +1441,12 @@ static void test_tst(void)
     assert(memcmp(c, "TST05", 5) == 0);
     ui_param_text(P_DEV_TEST, 10, c);
     assert(memcmp(c, "TST10", 5) == 0);
-    assert(param_set(P_DEV_TEST, 11) != 0 && param_set(P_DEV_TEST, -1) != 0);
+    assert(param_set(P_DEV_TEST, 13) != 0 && param_set(P_DEV_TEST, -1) != 0);
     assert(param_get(P_DEV_TEST) == 0 && param_tst == 0);
     assert(param_set_ram(P_SPEED_FF, 300) == 0);
     for (k = 0; k < 2; k++) {                         /* K_P·K_I 파라미터 45·3, 0·0 */
         assert((param_set_ram(P_STEER_KP, (int16_t)(k ? 0 : 45)) == 0) && (param_set_ram(P_STEER_KI, (int16_t)(k ? 0 : 3)) == 0));
-        for (t = 0; t <= 10; t++) {
+        for (t = 0; t <= 12; t++) {
             int16_t so = (int16_t)((t == 2) || (t == 3)), vo = (int16_t)((t == 1) || (t == 2));   /* 예전 조향, 예전 속도 루프 */
             int16_t g = (int16_t)(((t >= 4) && (t <= 8)) ? 0 : t);                               /* 지운 4~8 은 0 으로 저장 */
             assert(param_set(P_DEV_TEST, t) == 0);
@@ -1470,8 +1470,8 @@ static void test_tst(void)
     assert(host.ee[PARAM_DEV_TEST_ADDR] == 2 && host.ee[82] == 8);   /* 새 번지 85 에만 쓴다 */
     boot_keys(0, 1);                                  /* 전원을 다시 켜도 2 */
     assert(param_get(P_DEV_TEST) == 2 && param_tst_steer_old && param_tst_speed_old);
-    for (k = 0; k < 2; k++) {                         /* 범위 밖(11 이상)이 EEPROM 에 남아 있으면 부팅 때 0 */
-        host.ee[PARAM_DEV_TEST_ADDR] = (uint16_t)(k ? 15 : 11);
+    for (k = 0; k < 2; k++) {                         /* 범위 밖(13 이상)이 EEPROM 에 남아 있으면 부팅 때 0 */
+        host.ee[PARAM_DEV_TEST_ADDR] = (uint16_t)(k ? 15 : 13);
         boot_keys(0, 1);
         assert(param_get(P_DEV_TEST) == 0 && param_tst == 0 && !param_tst_steer_old && !param_tst_speed_old);
     }

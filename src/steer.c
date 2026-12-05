@@ -98,6 +98,43 @@ static void exit_ab(int16_t dev, int16_t fast)
 #if AGV_DEV_TESTS
 int16_t steer_test_rpm;
 float steer_i_out(void) { return s_steer.i_out; }   /* 조향 기록기(steerlog.c)가 읽는다 */
+
+/* TST 11·12 조향 출력 되먹임 앞섬 보상(v0.68.0, 긴 차 직선 사행). 지난 틱 조향 출력(바퀴 rpm 편이 s = D.p_pi_out)이 낸
+ * 요 속도 ω = 2·s·c / WW(c = 모터 1 rpm 당 바퀴 mm/s)를 시정수 Tw 로 새게 적분해 방위 x(rad)로 두고, La 앞 옆 자리(La·x)를
+ * 단위로 바꿔 비례항 입력에서 뺀다. 유도: X = c'·Tw·S / (Tw·s + 1)(c' = 2c/WW), S = Kp·(E − La·X/단위) 이면
+ * S/E = Kp·(Tw·s + 1) / (Tw·s + 1 + a·Tw), a = Kp·La·c'/단위 > 0: 저주파 이득을 줄이고 위상을 앞세운다(부호가 반대면 a < 0, 모의에서 사행이 커진다).
+ * 편차 3단위까지 다 쓰고 6단위에서 0 으로 줄인다(곡선·큰 편차는 보상 없음). 보상 ±3단위, x ±0.5 rad 로 묶는다.
+ * 적분을 지운 틱·분기·출발 정렬·정지 중·정지 제동·후진(모의로 부호 확인 못 함)은 x = 0, GD 조향 고정은 steer_run 이 0.
+ * 짧은 선 끊김 동결 중에는 부르지 않아 x 가 그대로다. D.p_err·적분·B 위치 기록·곡선·위험 감속 판정은 보상을 안 본다 */
+#ifndef LEAD_LA11
+#define LEAD_LA11   900.0f      /* TST 11 La mm */
+#endif
+#ifndef LEAD_TW11
+#define LEAD_TW11   1.5f        /* TST 11 Tw s */
+#endif
+#ifndef LEAD_LA12
+#define LEAD_LA12   600.0f
+#endif
+#ifndef LEAD_TW12
+#define LEAD_TW12   1.5f        /* 3 s 는 긴 차 공진 모형(0.5 Hz)·출발 옆 8단위에서 발산했다(TST 0 보다 나쁨) */
+#endif
+#define LEAD_X_MAX  0.5f        /* rad */
+#define LEAD_U_MAX  3.0f        /* 단위 */
+static float s_lx;
+static float lead(int16_t on, int16_t dev, float dt)
+{
+    const int16_t t11 = (int16_t)(param_tst == 11);
+    float u;
+    if (!on || (!t11 && (param_tst != 12))) { s_lx = 0.0f; return 0.0f; }
+    /* ω rad/s = 2 × s rpm × one_rpm_meter(m/min) × 1000/60(mm/s) / (WW 칸 cm × 10) */
+    s_lx += ((D.p_pi_out * P.one_rpm_meter * (2.0f * 1000.0f / 60.0f / 10.0f) / (float)param_get(P_WHEEL_BASE_MM))
+             - (s_lx / (t11 ? LEAD_TW11 : LEAD_TW12))) * dt;
+    if (s_lx > LEAD_X_MAX) { s_lx = LEAD_X_MAX; } else if (s_lx < -LEAD_X_MAX) { s_lx = -LEAD_X_MAX; }
+    if (dev >= 6) { return 0.0f; }
+    u = -(t11 ? LEAD_LA11 : LEAD_LA12) * s_lx / GUIDE_UNIT_MM;
+    if (u > LEAD_U_MAX) { u = LEAD_U_MAX; } else if (u < -LEAD_U_MAX) { u = -LEAD_U_MAX; }
+    return (dev > 3) ? (u * (float)(6 - dev) / 3.0f) : u;
+}
 #endif
 
 void steer_reset(void)
@@ -110,6 +147,9 @@ void steer_reset(void)
     s_steer.previous_speed = 0;
     s_steer.i_exit = 0;
     s_steer.off = 0;
+#if AGV_DEV_TESTS
+    s_lx = 0.0f;
+#endif
 }
 
 static int16_t popcount16(uint16_t v)
@@ -301,6 +341,9 @@ void steer_run(int16_t tuning_type)
         if (D.steer_hold) {     /* 교차선 뒤 GD 구간(run.c): 조향 보정 0, 적분 지움. 바퀴 보정(offset_kp)은 둔다 */
             s_steer.i_out = 0.0f;
             D.p_pi_out = 0.0f;
+#if AGV_DEV_TESTS
+            s_lx = 0.0f;
+#endif
             D.add_speed_l = D.offset_kp;
             D.add_speed_r = (int16_t)-D.offset_kp;
             return;
@@ -325,7 +368,12 @@ void steer_run(int16_t tuning_type)
 #endif
         if (limit > STEER_LIMIT_RPM) { limit = STEER_LIMIT_RPM; }
 
+#if AGV_DEV_TESTS   /* TST 11·12 앞섬 보상은 비례항 입력에만 더한다(위 lead) */
+        p_out = D.p_kp * ((float)D.p_err + lead((int16_t)(!clear_integral && (D.branch_start == 0) && (D.start_align == 0) && !D.flag_stopping
+                                                          && !stop_is_braking() && !D.backward), dev, dt)) * geom;
+#else
         p_out = D.p_kp * (float)D.p_err * geom;
+#endif
         rate_ff = GUIDE_KD_RATE * (!D.backward ? D.kf_rate : -D.kf_rate) * geom;
         /* 오차 = 지령 - 위치 이므로 감쇠는 -Kd × 위치 변화율이다. 예전 부호는 반대다 */
         if (!param_quirk(QUIRK_DAMP_SIGN_OLD)) { rate_ff = -rate_ff; }
