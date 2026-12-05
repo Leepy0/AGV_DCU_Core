@@ -41,6 +41,15 @@ enum { IO_TEST_NONE = 0, IO_TEST_WAIT, IO_TEST_ON };
 static volatile uint16_t s_ticks, s_tick10;
 static uint16_t s_phase, s_scans, s_power_on, s_alive, s_overrun, s_io_test;
 
+#define REBOOT_TICKS 20u        /* 'RB' 응답을 내보낼 200 ms. 그 뒤 EEPROM 큐가 비면 워치독 먹이를 끊는다(약 105 ms 뒤 리셋) */
+/* .ebss(RAML1) 여유가 적어 RAMM1(cmd 의 mgmt_ram). sys_boot 가 지운다 */
+#ifdef __TMS320C2000__
+#pragma DATA_SECTION(s_reboot, "mgmt_ram")
+#endif
+static uint16_t s_reboot;       /* 남은 틱 + 1. 0 = 없음 */
+
+void sys_reboot(void) { if (s_reboot == 0u) { s_reboot = REBOOT_TICKS + 1u; } }
+
 #ifdef AGV_HOST_BUILD
 void (*sys_host_mid)(void);
 #endif
@@ -71,6 +80,7 @@ void sys_boot(void)
     memset((void *)&agv_drive, 0, sizeof(agv_drive));
     s_ticks = s_tick10 = 0;
     s_phase = s_scans = s_power_on = s_alive = s_overrun = s_io_test = 0;
+    s_reboot = 0;
     hal_sys_init();
     motor_reset();
     stop_reset();
@@ -181,10 +191,11 @@ void sys_scan(void)
 #if AGV_DEV_TESTS
     gresp_poll();                  /* 응답 시험은 틱보다 잘게 돈다 */
 #endif
-    /* 타이머가 죽으면 차지 않아 리셋된다 */
+    /* 타이머가 죽으면 차지 않아 리셋된다. 'RB' 도 먹이를 끊어 리셋한다 */
     if (s_alive) {
         s_alive = 0;
-        hal_wdog_kick();
+        if (s_reboot > 1u) { s_reboot--; }
+        if ((s_reboot != 1u) || (storage_pending() != 0u)) { hal_wdog_kick(); }
     }
 }
 

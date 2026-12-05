@@ -262,6 +262,10 @@ static void test_entry(void)
     ticks(50);
     assert(run_is_idle() && (D.stop_err == 0));
 
+    assert(io_force(OUT_LAMP_Y, 1, 1000) == 0);                             /* 출력 시험 중(FT-39) */
+    assert(j('E', 0, 0, 0) && st('N', '2') && (D.ui_mode == UI_AUTO));
+    io_force_clear(IO_FORCE_ALL);
+
     /* 자동 대기 → 원격 → 나가기: 자동, 같은 제어 */
     ctl = D.control;
     enter();

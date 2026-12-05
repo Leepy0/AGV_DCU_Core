@@ -1,4 +1,4 @@
-/* test_mgmt.c - 관리 프레임('M') 읽기 명령 ID ST PG PI PR IO. hal/host 위에서 요청 → 10 ms 틱 → SCI-A 응답 */
+/* test_mgmt.c - 관리 프레임('M') 읽기 ID ST PG PI PR IO · 쓰기 PW SW OF OC RB. hal/host 위에서 요청 → 10 ms 틱 → SCI-A 응답 */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -8,8 +8,10 @@
 #include "agv/frame.h"
 #include "agv/io.h"
 #include "agv/ioport.h"
+#include "agv/log.h"
 #include "agv/mgmt.h"
 #include "agv/param.h"
+#include "agv/run.h"
 #include "agv/seq.h"
 #include "agv/site.h"
 #include "agv/storage.h"
@@ -388,6 +390,283 @@ static void test_st(void)
     printf("  ST ok\n");
 }
 
+
+/* ---- 쓰기 ---- */
+
+#define RAW_START 0x04      /* 입력 A, 저활성 */
+#define RAW_STOP  0x08
+
+static void raw_a(uint16_t clear_bits, uint16_t set_bits)
+{
+    host.bus_in[BUS_IN_A] = (uint16_t)((host.bus_in[BUS_IN_A] & ~clear_bits) | set_bits);
+}
+static void press(uint16_t bit) { raw_a(bit, 0); ticks(2); raw_a(0, bit); ticks(2); }   /* 본체 START·STOP */
+static void key(uint16_t code) { host.key = code; ticks(10); host.key = 0; ticks(10); }
+static void key_jog(void)  { key(KEY_MODE); assert(D.ui_mode == UI_JOG); }
+static void key_auto(void) { key(KEY_MODE); key(KEY_MODE); assert(D.ui_mode == UI_AUTO); }
+static void jog_keys(uint16_t bits) { host.bus_in[BUS_IN_B] = (uint16_t)((host.bus_in[BUS_IN_B] & 0x0Fu) | (bits << 4)); }
+
+/* 쓰기 시험용 부팅: 링크 WiFi, 저전압 없음 */
+static void boot_w(void)
+{
+    boot();
+    host.adc = 3000u << 4;
+    ticks(10);
+    (void)param_set_ram(P_COMM_LINK, 1);
+    D.system_err = D.stop_err = 0;
+    ticks(2);
+    assert((D.system_err == 0) && (D.stop_err == 0) && run_is_idle());
+}
+
+static void ok_is(const reply_t *r, const char *cmd, uint16_t n)
+{
+    assert(strcmp(r->cmd, cmd) == 0 && r->n == n && r->pl[0] == 0u);
+}
+
+static int pw(uint16_t idx, int16_t v, reply_t *r)
+{
+    uint16_t pl[3];
+    pl[0] = idx; pl[1] = (uint16_t)v >> 8 & 0xFFu; pl[2] = (uint16_t)v & 0xFFu;
+    return ask("07", '2', "PW", pl, 3, r);
+}
+static int one(const char *cmd, uint16_t a, reply_t *r) { uint16_t pl[1]; pl[0] = a; return ask("07", '3', cmd, pl, 1, r); }
+static int of(uint16_t id, uint16_t on, uint16_t hold, reply_t *r)
+{
+    uint16_t pl[3];
+    pl[0] = id; pl[1] = on; pl[2] = hold;
+    return ask("07", '4', "OF", pl, 3, r);
+}
+
+static void last_log(char c0, char c1)
+{
+    log_rec_t g;
+    assert(log_read(0, &g) && g.code == LOG_MGMT_WRITE && g.a == (int16_t)((c0 << 8) | c1));
+}
+
+static void flush_ee(void) { int k; for (k = 0; k < 200 && storage_pending(); k++) { tick(); } assert(!storage_pending()); }
+
+/* PW: 정본 벡터, 한계·자리별 한계, LOS 자름, 램프 KEEP, INT 77, TFB 후처리, 상태 거부 */
+static void test_pw(void)
+{
+    static const char want[] = "M0207Pw03000032A43F 3";
+    host_sci_t *a = &host.sci[HAL_SCI_A];
+    uint16_t i, s = 0;
+    reply_t r;
+
+    boot_w();
+    a->tx_len = 0;
+    feed_text("M0207PW03010032A992 B");                 /* 1번(DRS) = 50 */
+    tick();
+    while ((s + 1u < a->tx_len) && ((a->tx[s] != FRAME_STX) || (a->tx[s + 1u] != 'M'))) { s++; }
+    assert(s + strlen(want) + 2u <= a->tx_len);
+    for (i = 0; i < strlen(want); i++) { assert(a->tx[s + 1u + i] == (uint16_t)want[i]); }
+    assert(param_get(P_SPEED_HIGH) == 50);
+    last_log('P', 'W');
+    flush_ee();
+    assert(host.ee[P_SPEED_HIGH] == 50u);              /* EEPROM 저장(FND commit 과 같은 param_set) */
+
+    assert(pw(P_SPEED_HIGH, 61, &r)); ng_is(&r, "PW", MGMT_NG_LIMIT);
+    assert(param_get(P_SPEED_HIGH) == 50);
+    assert(pw(P_BUMPER_USE, 56, &r)); ng_is(&r, "PW", MGMT_NG_LIMIT);      /* 자리별 한계 10000~10055 */
+    assert(pw(P_BUMPER_USE, 155, &r)); ng_is(&r, "PW", MGMT_NG_LIMIT);     /* FND 자릿수 밖 */
+    assert(pw(P_BUMPER_USE, -5, &r)); ng_is(&r, "PW", MGMT_NG_LIMIT);
+    assert(pw(P_BUMPER_USE, 55, &r)); ok_is(&r, "Pw", 3); assert(s16(&r.pl[1]) == 55);
+    assert(pw(P_SPEED_LOW, 55, &r)); ok_is(&r, "Pw", 3); assert(s16(&r.pl[1]) == 50);   /* LOS ≤ DRS 로 잘린 값 */
+
+    (void)param_set_ram(P_LAMP_EXT_USE, 1);            /* 램프 R = 12: KEEP 영역 */
+    assert(pw(UI_PARA_LAMP_FIRST + 1u, 12, &r)); ok_is(&r, "Pw", 3); assert(s16(&r.pl[1]) == 12);
+    assert(ui_lamp_ext(1) == 12);
+    flush_ee();
+    assert(host.ee[KEEP_LAMP_EXT0 + 1] == 12u);
+    assert(pw(UI_PARA_LAMP_FIRST + 1u, 37, &r)); ng_is(&r, "PW", MGMT_NG_LIMIT);
+
+    assert(pw(P_VERSION, 1, &r)); ng_is(&r, "PW", MGMT_NG_ARG);           /* 읽기 전용 */
+    assert(pw(0, 1, &r)); ng_is(&r, "PW", MGMT_NG_ARG);
+    assert(pw(200, 1, &r)); ng_is(&r, "PW", MGMT_NG_ARG);
+    { uint16_t pl[2] = { 1, 50 }; assert(ask("07", '2', "PW", pl, 2, &r)); ng_is(&r, "PW", MGMT_NG_ARG); }
+
+    run_relay(1, 0);                                    /* TFB 방향 자리 0 → 전진 릴레이(FND commit 과 같다) */
+    assert(D.backward == 1);
+    assert(pw(P_TURN_FORBACK, 10, &r)); ok_is(&r, "Pw", 3);
+    assert(D.backward == 0);
+
+    assert(pw(P_PARA_INIT, 5, &r)); ng_is(&r, "PW", MGMT_NG_LIMIT);
+    assert(param_get(P_SPEED_HIGH) == 50);
+    assert(pw(P_PARA_INIT, 77, &r)); ok_is(&r, "Pw", 3);                  /* 기본값 */
+    assert(param_get(P_SPEED_HIGH) == param_default_value(P_SPEED_HIGH));
+    (void)param_set_ram(P_AGV_ID, AGV_ID);
+    (void)param_set_ram(P_COMM_LINK, 1);
+
+    key_jog();                                          /* 수동 정지: 허용 */
+    assert(pw(P_SPEED_HIGH, 40, &r)); ok_is(&r, "Pw", 3);
+    key_auto();
+
+    (void)param_set_ram(P_COMM_LINK, 0);
+    assert(pw(P_SPEED_HIGH, 41, &r)); ng_is(&r, "PW", MGMT_NG_LINK);
+    (void)param_set_ram(P_COMM_LINK, 1);
+
+    press(RAW_START);                                   /* 주행 준비: 거부 */
+    assert(D.flag_ready == 1);
+    assert(pw(P_SPEED_HIGH, 41, &r)); ng_is(&r, "PW", MGMT_NG_RUNNING);
+    press(RAW_STOP);
+    ticks(50);
+    D.stop_err = ERR_PARAM_LIMIT;                       /* 오류 중: 거부 */
+    assert(pw(P_SPEED_HIGH, 41, &r)); ng_is(&r, "PW", MGMT_NG_SAFETY);
+    assert(param_get(P_SPEED_HIGH) == 40);
+    printf("  PW ok\n");
+}
+
+/* SW: 본체 스위치와 같은 경로(5틱 누름 → 놓는 순간 에지), 정지는 모든 모드·링크 */
+static void test_sw(void)
+{
+    reply_t r;
+    int k;
+
+    boot_w();
+    assert(one("SW", 1, &r)); ok_is(&r, "Sw", 1);
+    last_log('S', 'W');
+    for (k = 0; k < 5; k++) { assert(D.flag_ready == 0); tick(); }   /* 누르는 동안 */
+    tick();
+    assert(D.flag_ready == 1 && D.control == RUN_READY);             /* 놓는 순간 start_run */
+    assert(one("SW", 1, &r)); ng_is(&r, "SW", MGMT_NG_RUNNING);
+    assert(one("SW", 3, &r)); ok_is(&r, "Sw", 1);                     /* 서 있다: 해제 허용 */
+
+    (void)param_set_ram(P_COMM_LINK, 0);                              /* 정지: 링크 무관 */
+    assert(one("SW", 2, &r)); ok_is(&r, "Sw", 1);
+    tick();
+    assert(D.stop_sw == 1 && D.flag_stopping == 1);                  /* stop_switch 경로 */
+    ticks(5);
+    assert(D.stop_sw == 0);
+    ticks(50);
+    assert(run_is_idle());
+    assert(one("SW", 1, &r)); ng_is(&r, "SW", MGMT_NG_LINK);
+    assert(one("SW", 3, &r)); ng_is(&r, "SW", MGMT_NG_LINK);
+    (void)param_set_ram(P_COMM_LINK, 1);
+
+    D.stop_err = ERR_PARAM_LIMIT;                                     /* 오류 해제 */
+    tick();
+    assert(D.stop_err == ERR_PARAM_LIMIT);
+    assert(one("SW", 1, &r)); ng_is(&r, "SW", MGMT_NG_SAFETY);
+    assert(one("SW", 3, &r)); ok_is(&r, "Sw", 1);
+    ticks(2);
+    assert(D.stop_err == 0);
+
+    key_jog();
+    assert(one("SW", 1, &r)); ng_is(&r, "SW", MGMT_NG_MODE);          /* 시작은 자동만 */
+    assert(one("SW", 2, &r)); ok_is(&r, "Sw", 1);                     /* 정지는 어느 모드든 */
+    ticks(10);
+    key_auto();
+    assert(one("SW", 0, &r)); ng_is(&r, "SW", MGMT_NG_ARG);
+    assert(one("SW", 4, &r)); ng_is(&r, "SW", MGMT_NG_ARG);
+    printf("  SW ok\n");
+}
+
+static uint32_t io_out_field(void) { reply_t r; assert(ask("07", 'E', "IO", 0, 0, &r) && r.n == 15u); return u32(&r.pl[5]); }
+static uint32_t io_force_field(void) { reply_t r; assert(ask("07", 'E', "IO", 0, 0, &r) && r.n == 15u); return u32(&r.pl[10]); }
+
+/* OF·OC: 강제 = io_write 덮어쓰기, 유지 만료·OC 뒤 논리 값 복귀, 시험 중 시작 금지(FT-39) */
+static void test_of(void)
+{
+    reply_t r;
+    uint16_t lamp_y = 1u << (OUT_LAMP_Y - OUT_LAMP_G);   /* 램프 바이트, 저활성 */
+    uint32_t k0;
+
+    boot_w();
+    io_out(OUT_EXT_3, 1);                               /* 논리 켬 → 시험 0 → 해제 뒤 다시 켬 */
+    assert(of(OUT_EXT_3, 0, 100, &r)); ok_is(&r, "Of", 1);
+    last_log('O', 'F');
+    assert(io_force_field() == (1UL << OUT_EXT_3));
+    assert((io_out_field() & (1UL << OUT_EXT_3)) == 0u);
+    assert(io_out_mask() & (1UL << OUT_EXT_3));         /* 논리 값은 그대로 */
+
+    assert(of(OUT_LAMP_Y, 1, 10, &r)); ok_is(&r, "Of", 1);   /* 1 s */
+    assert((host.bus_out[BUS_LAMP] & lamp_y) == 0u);   /* 켜짐 = 0 */
+    ticks(96);
+    assert(io_force_field() & (1UL << OUT_LAMP_Y));
+    ticks(3);
+    assert(!(io_force_field() & (1UL << OUT_LAMP_Y)));  /* 100 틱 뒤 자동 해제 */
+    assert(host.bus_out[BUS_LAMP] & lamp_y);
+    assert(io_force_field() == (1UL << OUT_EXT_3));
+
+    assert(of(IO_FORCE_SOUND, 1, 5, &r)); ok_is(&r, "Of", 1);   /* 멜로디: 마스크 b31 */
+    assert(host.sound == 1u);
+    { reply_t q; assert(ask("07", 'E', "IO", 0, 0, &q) && q.pl[9] == 1u && (u32(&q.pl[10]) & 0x80000000UL)); }
+    assert(one("OC", IO_FORCE_SOUND, &r)); ok_is(&r, "Oc", 1);
+    assert(host.sound == 0u);
+
+    assert(one("SW", 1, &r)); ng_is(&r, "SW", MGMT_NG_MODE);  /* 시험 중 시작 금지 */
+    press(RAW_START);
+    ticks(3);
+    assert(D.flag_ready == 0);
+    key_jog();
+    jog_keys(0xEu);                                     /* 조그 전진 키 */
+    ticks(10);
+    assert(D.vin_out == 0);
+    jog_keys(0xFu);
+    ticks(10);
+    key_auto();
+
+    (void)param_set_ram(P_COMM_LINK, 0);
+    assert(of(OUT_EXT_1, 1, 10, &r)); ng_is(&r, "OF", MGMT_NG_LINK);
+    assert(one("OC", IO_FORCE_ALL, &r)); ok_is(&r, "Oc", 1);   /* 해제는 늘 */
+    (void)param_set_ram(P_COMM_LINK, 1);
+    assert(io_force_field() == 0u);
+    assert(io_out_field() & (1UL << OUT_EXT_3));       /* 논리 값 복귀 */
+
+    assert(of(32, 1, 10, &r)); ng_is(&r, "OF", MGMT_NG_ARG);     /* 앰프 */
+    assert(of(25, 1, 10, &r)); ng_is(&r, "OF", MGMT_NG_ARG);
+    assert(of(OUT_EXT_1, 2, 10, &r)); ng_is(&r, "OF", MGMT_NG_ARG);
+    assert(of(OUT_EXT_1, 1, 0, &r)); ng_is(&r, "OF", MGMT_NG_ARG);
+    assert(of(OUT_EXT_1, 1, 101, &r)); ng_is(&r, "OF", MGMT_NG_ARG);
+    assert(one("OC", 25, &r)); ng_is(&r, "OC", MGMT_NG_ARG);
+
+    press(RAW_START);                                   /* 주행 준비 중 거부 */
+    assert(D.flag_ready == 1);
+    assert(of(OUT_EXT_1, 1, 10, &r)); ng_is(&r, "OF", MGMT_NG_RUNNING);
+    press(RAW_STOP);
+    ticks(50);
+    k0 = io_force_field();
+    assert(k0 == 0u);
+    assert(of(OUT_EXT_1, 1, 100, &r)); ok_is(&r, "Of", 1);   /* 본체 STOP = 시험도 끝 */
+    press(RAW_STOP);
+    assert(io_force_field() == 0u);
+    assert(of(OUT_EXT_1, 1, 100, &r)); ok_is(&r, "Of", 1);   /* 관리 SW 2 도 같다 */
+    assert(one("SW", 2, &r)); ok_is(&r, "Sw", 1);
+    tick();
+    assert(io_force_field() == 0u);
+    printf("  OF · OC ok\n");
+}
+
+static void moving(void) { D.vin_out = 30; }
+
+/* RB: 응답 뒤 워치독 먹이 끊기 */
+static void test_rb(void)
+{
+    reply_t r;
+    uint32_t k;
+
+    boot_w();
+    assert(one("RB", 0, &r)); ng_is(&r, "RB", MGMT_NG_ARG);
+    (void)param_set_ram(P_COMM_LINK, 0);
+    assert(one("RB", 0xA5, &r)); ng_is(&r, "RB", MGMT_NG_LINK);
+    (void)param_set_ram(P_COMM_LINK, 1);
+    sys_host_mid = moving;
+    assert(one("RB", 0xA5, &r)); ng_is(&r, "RB", MGMT_NG_RUNNING);
+    sys_host_mid = 0;
+    ticks(5);
+    D.stop_err = ERR_PARAM_LIMIT;                       /* 오류로 서 있어도 허용 */
+    k = host.wdog_kicks;
+    assert(one("RB", 0xA5, &r)); ok_is(&r, "Rb", 1);
+    last_log('R', 'B');
+    ticks(10);
+    assert(host.wdog_kicks > k);                        /* 응답을 내보내는 동안은 먹인다 */
+    ticks(20);
+    k = host.wdog_kicks;
+    ticks(20);
+    assert(host.wdog_kicks == k);
+    printf("  RB ok\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -398,6 +677,10 @@ int main(void)
     test_pr();
     test_io();
     test_st();
+    test_pw();
+    test_sw();
+    test_of();
+    test_rb();
     printf("test_mgmt ok\n");
     return 0;
 }

@@ -36,6 +36,13 @@ static uint32_t s_in, s_high_in, s_high_out, s_out;
 static uint16_t s_in_amp;
 static uint16_t s_enabled;
 
+#define FORCE_SOUND_BIT 31u
+/* .ebss(RAML1) 여유가 적어 RAMM1(cmd 의 mgmt_ram)에 둔다. 부팅 때 io_reset 이 지운다 */
+#ifdef __TMS320C2000__
+#pragma DATA_SECTION(s_force, "mgmt_ram")
+#endif
+static struct { uint32_t mask, val; uint16_t ticks[32]; } s_force;   /* ticks: 남은 10 ms 틱 */
+
 void io_reset(void)
 {
     uint16_t i;
@@ -44,6 +51,7 @@ void io_reset(void)
     s_out = 0;
     s_ext_board = 0;
     s_enabled = 0;
+    s_force.mask = s_force.val = 0;
     for (i = 0; i < RAW_COUNT; i++) { s_raw[i] = 0xFFFFu; }
 }
 
@@ -121,9 +129,62 @@ void io_seq_outputs_off(void)
     s_out &= ~((0xFFFFUL | (1UL << OUT_IF_1) | (1UL << OUT_IF_2)) & ~s_seq_keep);
 }
 
-static uint16_t pin(uint16_t id)
+static int16_t force_bit(uint16_t id)
 {
-    uint16_t on = (uint16_t)((s_out >> id) & 1UL);
+    if (id <= OUT_BRAKE_2) { return (int16_t)id; }
+    return (id == IO_FORCE_SOUND) ? (int16_t)FORCE_SOUND_BIT : -1;
+}
+
+int io_force(uint16_t id, uint16_t on, uint16_t ms)
+{
+    int16_t b = force_bit(id);
+    uint32_t m;
+
+    if ((b < 0) || (ms == 0u)) { return -1; }
+    m = 1UL << b;
+    s_force.ticks[b] = (uint16_t)((ms + 9u) / 10u);
+    s_force.val = on ? (s_force.val | m) : (s_force.val & ~m);
+    s_force.mask |= m;
+    return 0;
+}
+
+void io_force_clear(uint16_t id)
+{
+    int16_t b = force_bit(id);
+    if (id == IO_FORCE_ALL) { s_force.mask = 0; }
+    else if (b >= 0)        { s_force.mask &= ~(1UL << b); }
+}
+
+uint32_t io_force_mask(void) { return s_force.mask; }
+
+uint32_t io_out_now(void)
+{
+    uint32_t m = s_force.mask & ~(1UL << FORCE_SOUND_BIT);
+    return (s_out & ~m) | (s_force.val & m);
+}
+
+uint16_t io_sound_now(void)
+{
+    if ((s_force.mask >> FORCE_SOUND_BIT) & 1UL) { return (uint16_t)((s_force.val >> FORCE_SOUND_BIT) & 1UL); }
+    return (uint16_t)(agv_drive.sound_on != 0);
+}
+
+/* 한 번 낸 뒤 센다: 유지 n 틱 = io_write n 번 */
+static void force_tick(void)
+{
+    uint16_t b;
+
+    if (s_force.mask == 0u) { return; }
+    for (b = 0; b < 32u; b++) {
+        if (((s_force.mask >> b) & 1UL) && ((s_force.ticks[b] <= 1u) || (--s_force.ticks[b] == 0u))) {
+            s_force.mask &= ~(1UL << b);
+        }
+    }
+}
+
+static uint16_t pin(uint32_t out, uint16_t id)
+{
+    uint16_t on = (uint16_t)((out >> id) & 1UL);
     uint16_t high = (uint16_t)((s_high_out >> id) & 1UL);
     return (uint16_t)(on == high);   /* 저활성이면 켜짐 = 0 */
 }
@@ -208,12 +269,13 @@ void io_test_write(const uint16_t *v)
 void io_write(void)
 {
     uint16_t i, lamp = 0, ext_a = 0, ext_b = 0;
+    uint32_t out = io_out_now();
 
     /* 램프 바이트 b0~b6. b7 은 ioport.h 설명대로 0 */
-    for (i = 0; i < 7u; i++) { lamp |= (uint16_t)(pin((uint16_t)(OUT_LAMP_G + i)) << i); }
+    for (i = 0; i < 7u; i++) { lamp |= (uint16_t)(pin(out, (uint16_t)(OUT_LAMP_G + i)) << i); }
     for (i = 0; i < 8u; i++) {
-        ext_a |= (uint16_t)(pin(i) << i);
-        ext_b |= (uint16_t)(pin((uint16_t)(i + 8u)) << i);
+        ext_a |= (uint16_t)(pin(out, i) << i);
+        ext_b |= (uint16_t)(pin(out, (uint16_t)(i + 8u)) << i);
     }
     lamp_mirror(&lamp, &ext_a, &ext_b);
     hal_bus_write(BUS_AMP, amp_image());
@@ -224,7 +286,8 @@ void io_write(void)
     }
     hal_dac_write(0, (uint16_t)agv_drive.tq_cmd[0]);
     hal_dac_write(1, (uint16_t)agv_drive.tq_cmd[1]);
-    hal_sound((uint16_t)agv_drive.sound_on);
+    hal_sound(io_sound_now());
+    force_tick();
     if (!s_enabled) {
         /* OE 를 열기 전에 확장 래치를 모두 끈다. 보드 유무 판정은 500 ms 뒤에 끝난다 */
         if (!s_ext_board) {

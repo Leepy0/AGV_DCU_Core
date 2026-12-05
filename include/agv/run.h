@@ -42,6 +42,13 @@ void     run_rail_cut_clear(void);
 void     run_seq_init(void);               /* Auto_Loading_Init. 교차선 요청·센서 정지 요청도 지운다(run_tape_req_clear, tagact_fs_clear) */
 void     run_tape_req_clear(void);         /* 교차선 요청·GD 구간을 지운다. 다시 출발은 지우지 않는다(수동 전환은 ui.c 가 부른다) */
 void     run_reset_request(void);          /* Flag_Reset_control */
+int      run_busy(void);                   /* 1 = 주행·준비·회전·정지 중·출력·시퀀스·출발 대기·자동 출발. 원격 진입·관리 쓰기 공통 */
+/* 관리 'SW': 본체 스위치와 같은 경로. START·STOP 은 RUN_SW_TICKS 동안 누른 것처럼(놓는 순간 에지), 해제 = 리셋 요청 */
+#define  RUN_SW_START 1u
+#define  RUN_SW_STOP  2u
+#define  RUN_SW_RESET 3u
+#define  RUN_SW_TICKS 5u
+void     run_remote_switch(uint16_t which);
 void     run_wait_start(void);             /* Flag_Wait_Start = ON */
 void     run_wait_cancel(void);            /* Flag_Wait_Start = OFF */
 void     run_forback_input(uint16_t id);   /* 수동 방향 전환 입력. 기본 IN_IF_5 */

@@ -502,22 +502,37 @@ static void init_defaults(void)
     s_ui.edit = EDIT_OFF_FLAG;
 }
 
+int16_t ui_param_store(uint16_t idx, int16_t v)
+{
+    int16_t low, up;
+
+    if (idx == P_PARA_INIT) {
+        if (v != 77) { return -1; }
+        init_defaults();
+        return 0;
+    }
+    if ((idx >= UI_PARA_LAMP_FIRST) && (idx <= UI_PARA_LAMP_LAST)) {
+        para_limits((int16_t)idx, &low, &up);
+        if ((v < low) || (v > up)) { return -1; }
+        s_ui.lamp_ext[idx - UI_PARA_LAMP_FIRST] = v;   /* EEPROM 아님: KEEP 영역(run.c keep_sync) */
+        return 0;
+    }
+    if (param_set(idx, v) != 0) { return -1; }
+    if ((idx == P_TURN_FORBACK) && (P.forback_mode == 0)) { run_relay(0, 1); }
+    return 0;
+}
+
 static void commit(void)
 {
     if (s_ui.para == P_PARA_INIT) {
-        if (s_ui.value == 77) { init_defaults(); }
+        (void)ui_param_store(P_PARA_INIT, s_ui.value);
         return;
     }
     s_ui.edit = EDIT_OFF_FLAG;
     s_ui.msg_save = 1;
     s_ui.msg_ticks = 0;
-    if (s_ui.para >= UI_PARA_LAMP_FIRST) {
-        s_ui.lamp_ext[s_ui.para - UI_PARA_LAMP_FIRST] = s_ui.value;
-        return;
-    }
-    (void)param_set((uint16_t)s_ui.para, s_ui.value);
+    (void)ui_param_store((uint16_t)s_ui.para, s_ui.value);
     s_ui.value = para_value(s_ui.para);                 /* 잘린 값(LOS)이 바로 보이게 */
-    if ((s_ui.para == P_TURN_FORBACK) && (P.forback_mode == 0)) { run_relay(0, 1); }
 }
 
 static void key_set(void)

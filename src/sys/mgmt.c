@@ -1,4 +1,5 @@
-/* mgmt.c - 관리 프로토콜('M'). 읽기 명령 ID ST PG PI PR IO, 나머지 CMD 는 'NG' 사유 7
+/* mgmt.c - 관리 프로토콜('M'). 읽기 ID ST PG PI PR IO, 쓰기 PW SW OF OC RB, 나머지 CMD 는 'NG' 사유 7
+ * 쓰기: 범위·상태 검사만(위험값 확인은 앱 팝업, FT-34). 수락하면 log_event(LOG_MGMT_WRITE)
  * 값의 출처는 FND 와 같다(ui.c 파라미터 화면·자동 표시). 바이트 순서: 2바이트 값은 상위 먼저 */
 #include "agv/mgmt.h"
 #include "agv/acs.h"
@@ -7,8 +8,12 @@
 #include "agv/frame.h"
 #include "agv/io.h"
 #include "agv/ioport.h"
+#include "agv/log.h"
 #include "agv/param.h"
+#include "agv/run.h"
 #include "agv/seq.h"
+#include "agv/storage.h"
+#include "agv/sys.h"
 #include "agv/tune.h"
 #include "agv/ui.h"
 #include "agv/version.h"
@@ -17,6 +22,8 @@
 #define P param_dv
 
 #define PR_MAX 15u            /* 'PR' 한 번에 읽는 개수 */
+#define OF_HOLD_MAX 100u      /* 'OF' 유지 상한 100 ms 단위(10 s, FT-39) */
+#define RB_KEY 0xA5u          /* 'RB' 확인 값 */
 
 typedef struct {
     uint16_t n;                               /* 응답 페이로드 바이트 수 */
@@ -134,14 +141,120 @@ static uint16_t do_pr(uint16_t start, uint16_t count)
     return 0;
 }
 
+/* 출력·멜로디 = 실제 낸 값(강제 반영). 강제 마스크 b0~24 출력, b31 멜로디 */
 static uint16_t do_io(void)
 {
     put32(io_in_mask());
     put8((uint16_t)(io_in(IN_AMP_L_OVERLOAD) | (io_in(IN_AMP_R_OVERLOAD) << 1)));
-    put32(io_out_mask());
-    put8(D.sound_on ? 1u : 0u);
-    put32(0);                                       /* 강제 마스크: 출력 시험('OF') 전에는 0 */
+    put32(io_out_now());
+    put8(io_sound_now());
+    put32(io_force_mask());
     put8(io_test_ext_board());
+    return 0;
+}
+
+/* ---- 쓰기 ---- */
+
+static uint16_t link_ng(void) { return (param_get(P_COMM_LINK) != 1) ? MGMT_NG_LINK : 0u; }
+
+static int16_t moving(void)
+{
+    return (int16_t)((D.vin_out != 0) || (abs16(D.rpm[0]) > P.min_speed) || (abs16(D.rpm[1]) > P.min_speed));
+}
+
+/* 정지·대기(FT-33·39): 링크 WiFi, 자동·수동만(튜닝·원격 아님), 안전 입력·오류 없음, 주행 아님. 0 = 허용 */
+static uint16_t idle_ng(void)
+{
+    uint16_t ng = link_ng();
+
+    if (ng != 0u) { return ng; }
+    if (tune_active() || ((D.ui_mode != UI_AUTO) && (D.ui_mode != UI_JOG))) { return MGMT_NG_MODE; }
+    if (D.estop || D.stop_sw || (D.system_err != 0) || (D.stop_err != 0)) { return MGMT_NG_SAFETY; }
+    return run_busy() ? MGMT_NG_RUNNING : 0u;
+}
+
+static void logw(uint16_t c0, uint16_t c1, int16_t b) { log_event(LOG_MGMT_WRITE, (int16_t)((c0 << 8) | c1), b); }
+
+/* 저장 = FND 확정과 같은 ui_param_store. 응답 = 결과 0 · 되읽은 값 */
+static uint16_t do_pw(uint16_t idx, int16_t v)
+{
+    char c3[3];
+    int16_t low, up;
+    uint16_t dig, ng = idle_ng();
+
+    if (ng != 0u) { return ng; }
+    dig = ui_param_label(idx, c3);
+    if ((idx == 0u) || (c3[0] == ' ') || !ui_param_editable(idx)) { return MGMT_NG_ARG; }
+    ui_param_limits(idx, &low, &up);
+    if (((low > 10000) || (up > 10000)) && ((v < 0) || (v >= ((dig >= 3u) ? 1000 : (dig == 2u) ? 100 : 10)))) {
+        return MGMT_NG_LIMIT;                       /* 자리별 한계: FND 자릿수 밖(param_set 은 위 자리를 안 본다) */
+    }
+    if (ui_param_store(idx, v) != 0) { return MGMT_NG_LIMIT; }
+    if ((idx >= UI_PARA_LAMP_FIRST) && (idx <= UI_PARA_LAMP_LAST)) {   /* KEEP 바로 저장: 자동 대기 전 'RB' 대비 */
+        keep_set((uint16_t)(KEEP_LAMP_EXT0 + idx - UI_PARA_LAMP_FIRST), v);
+        keep_flush_if_changed();
+    }
+    logw('P', 'W', (int16_t)idx);
+    put8(0);
+    put16(ui_param_value(idx));
+    return 0;
+}
+
+/* 시작: 자동 대기·오류 없음·출력 시험 아님. 정지: 늘. 해제: 서 있을 때 */
+static uint16_t do_sw(uint16_t which)
+{
+    uint16_t ng = 0;
+
+    if (which == RUN_SW_START) {
+        ng = idle_ng();
+        if ((ng == 0u) && ((D.ui_mode != UI_AUTO) || (io_force_mask() != 0u))) { ng = MGMT_NG_MODE; }
+    }
+    else if (which == RUN_SW_RESET) {
+        ng = link_ng();
+        if ((ng == 0u) && moving()) { ng = MGMT_NG_RUNNING; }
+    }
+    else if (which != RUN_SW_STOP) { return MGMT_NG_ARG; }
+    if (ng != 0u) { return ng; }
+    run_remote_switch(which);
+    logw('S', 'W', (int16_t)which);
+    put8(0);
+    return 0;
+}
+
+static uint16_t do_of(uint16_t id, uint16_t on, uint16_t hold)
+{
+    uint16_t ng;
+
+    if ((on > 1u) || (hold == 0u) || (hold > OF_HOLD_MAX) || ((id > OUT_BRAKE_2) && (id != IO_FORCE_SOUND))) { return MGMT_NG_ARG; }
+    ng = idle_ng();
+    if (ng != 0u) { return ng; }
+    (void)io_force(id, on, (uint16_t)(hold * 100u));
+    logw('O', 'F', (int16_t)((id << 8) | on));
+    put8(0);
+    return 0;
+}
+
+/* 해제는 늘 받는다(화면 이탈·끄기) */
+static uint16_t do_oc(uint16_t id)
+{
+    if ((id > OUT_BRAKE_2) && (id != IO_FORCE_SOUND) && (id != IO_FORCE_ALL)) { return MGMT_NG_ARG; }
+    io_force_clear(id);
+    logw('O', 'C', (int16_t)id);
+    put8(0);
+    return 0;
+}
+
+/* 서 있으면 오류·튜닝 중에도(튜닝 종료 = 재부팅, FT-41) */
+static uint16_t do_rb(uint16_t key)
+{
+    uint16_t ng = link_ng();
+
+    if (key != RB_KEY) { return MGMT_NG_ARG; }
+    if (ng != 0u) { return ng; }
+    if (moving()) { return MGMT_NG_RUNNING; }
+    sys_reboot();
+    logw('R', 'B', 0);
+    put8(0);
     return 0;
 }
 
@@ -156,6 +269,11 @@ void mgmt_handle(const uint16_t *f, uint16_t len)
     else if ((c0 == 'P') && (c1 == 'I') && (n == 1u)) { ng = do_pi(arg(f, 0)); }
     else if ((c0 == 'P') && (c1 == 'R') && (n == 2u)) { ng = do_pr(arg(f, 0), arg(f, 1)); }
     else if ((c0 == 'I') && (c1 == 'O') && (n == 0u)) { ng = do_io(); }
+    else if ((c0 == 'P') && (c1 == 'W') && (n == 3u)) { ng = do_pw(arg(f, 0), (int16_t)((arg(f, 1) << 8) | arg(f, 2))); }
+    else if ((c0 == 'S') && (c1 == 'W') && (n == 1u)) { ng = do_sw(arg(f, 0)); }
+    else if ((c0 == 'O') && (c1 == 'F') && (n == 3u)) { ng = do_of(arg(f, 0), arg(f, 1), arg(f, 2)); }
+    else if ((c0 == 'O') && (c1 == 'C') && (n == 1u)) { ng = do_oc(arg(f, 0)); }
+    else if ((c0 == 'R') && (c1 == 'B') && (n == 1u)) { ng = do_rb(arg(f, 0)); }
     else { ng = MGMT_NG_ARG; }                      /* 모르는 CMD·페이로드 길이 틀림 */
 
     if (ng != 0u) {

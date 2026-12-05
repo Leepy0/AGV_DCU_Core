@@ -40,6 +40,7 @@ uint16_t ui_menu_group(uint16_t group, uint16_t hidden, uint16_t *out, uint16_t 
 int16_t  ui_param_value(uint16_t idx);                  /* 지금 값. 램프 91~93 포함 */
 void     ui_param_limits(uint16_t idx, int16_t *low, int16_t *up);
 int16_t  ui_param_editable(uint16_t idx);               /* FND 에서 SET 으로 편집할 수 있는가 */
+int16_t  ui_param_store(uint16_t idx, int16_t v);      /* FND 확정·관리 'PW' 공통 저장. INT 77 = 기본값, 램프 91~93 = KEEP, TFB 후처리. 0 = 저장, -1 = 한계 밖 */
 int16_t  ui_lamp_ext(uint16_t i);
 void     ui_lamp_ext_set(uint16_t i, int16_t value);
 #endif

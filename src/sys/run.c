@@ -72,6 +72,12 @@ static struct {
 } s_run;
 
 static void drive_pre(void);
+
+/* 관리 'SW' 1·2 를 누른 채 남은 틱. .ebss(RAML1) 여유가 적어 RAMM1(cmd 의 mgmt_ram), run_reset 이 지운다 */
+#ifdef __TMS320C2000__
+#pragma DATA_SECTION(s_rsw, "mgmt_ram")
+#endif
+static struct { uint16_t which, ticks; } s_rsw;
 /* 교차 테이프 찾기(tape_seek)와 시퀀스 교차선까지 이동(move_tape_tick) 상태. 아래 "교차선" 절 */
 static struct { int16_t prev_id; uint32_t len, last; } s_tape;   /* len: 찾는 동안 간 펄스 */
 static struct { int16_t on, armed, ticks, kind; uint32_t start; } s_mt;
@@ -100,6 +106,7 @@ void run_reset(void)
     s_run.init_step = s_run.init_cnt = 0;
     s_run.drive_started = 0;
     s_run.empty_cnt = 0;
+    s_rsw.which = s_rsw.ticks = 0;
     if (param_profile_empty()) { param_profile(0); }
     D.ui_mode = UI_AUTO;
     D.control = RUN_READY;
@@ -117,6 +124,18 @@ int      run_auto_started(void)     { return s_run.auto_start; }
 int32_t  run_rail_cut(void)         { return s_rail_cut; }
 void     run_rail_cut_clear(void)   { s_rail_cut = 0; }
 void     run_reset_request(void)    { s_run.reset_req = 1; }
+int      run_busy(void)
+{
+    return D.flag_ready || D.flag_run || D.flag_turn || D.flag_stopping || (D.vin_out != 0) || seq_is_active()
+        || (run_wait_left() >= 0) || s_run.auto_start || ((D.ui_mode == UI_AUTO) && !s_run.idle);
+}
+void     run_remote_switch(uint16_t which)
+{
+    if (which == RUN_SW_RESET) { s_run.reset_req = 1; return; }
+    s_rsw.which = which;
+    s_rsw.ticks = RUN_SW_TICKS;
+}
+static int16_t remote_sw(uint16_t which) { return (int16_t)((s_rsw.ticks > 0u) && (s_rsw.which == which)); }
 void     run_wait_start(void)       { D.wait_start = 1; s_gd.as = 0; }   /* 다른 출처의 대기: GD 끊김 때 거두지 않는다 */
 void     run_wait_cancel(void)      { D.wait_start = 0; }
 void     run_forback_input(uint16_t id)
@@ -339,6 +358,7 @@ static void stop_switch(void)
     s_run.standby_cnt = 0;
     tape_clear();
     P.dcc = param_active(P_DCC);
+    io_force_clear(IO_FORCE_ALL);       /* 출력 시험도 끝(본체 STOP·관리 SW 2) */
 }
 
 void run_command_stop(void)
@@ -598,13 +618,13 @@ static void manual_forback(int16_t start_edge)
 /* 본체 START 스위치 또는 수동 표의 MAN_START_SW 입력(manual_tick 이 넘긴 값, 한 틱 늦다) */
 static int16_t start_input(void)
 {
-    return (int16_t)(io_in(IN_START_SW) || s_run.start_ext);
+    return (int16_t)(io_in(IN_START_SW) || s_run.start_ext || remote_sw(RUN_SW_START));
 }
 
 static void input_filter(void)
 {
     int16_t start_on = start_input();
-    int16_t stop_on = (int16_t)io_in(IN_STOP_SW);
+    int16_t stop_on = (int16_t)(io_in(IN_STOP_SW) || remote_sw(RUN_SW_STOP));
     /* 원본은 원시 값의 상승 에지다. 스위치가 저활성이라 "놓는 순간"이다 */
     int16_t start_edge = (int16_t)(s_run.start_prev && !start_on);
     int16_t stop_edge = (int16_t)(s_run.stop_prev && !stop_on);
@@ -612,6 +632,7 @@ static void input_filter(void)
 
     s_run.start_prev = start_on;
     s_run.stop_prev = stop_on;
+    if (s_rsw.ticks > 0u) { s_rsw.ticks--; }
 
     /* 시퀀스가 도는 동안은 STANDBY 중이라도 START 스위치로 출발하지 않는다(눌러도 잊는다). ACS 출발(C 1·N·C 4)은 comm.c 가 run_acs_* 로 기억해 두었다가
      * 시퀀스가 끝난 뒤 여기서 건다. 시퀀스 스텝이 건 출발 대기·재출발은 그대로 둔다(시퀀스 스텝 자신의 출발 AGV_MOVE 는 auto_run 에서 따로 부른다) */
@@ -620,6 +641,11 @@ static void input_filter(void)
         if (s_run.start_hold & 1) { D.run_restart = 1; }
         if (s_run.start_hold & 2) { run_wait_start(); }
         s_run.start_hold = 0;
+    }
+
+    if (io_force_mask() != 0u) {        /* 출력 시험 중 시작 금지(FT-39): 받은 출발은 버린다 */
+        start_edge = 0;
+        D.run_restart = 0;
     }
 
     if (s_remote_pause) {
@@ -644,6 +670,7 @@ static void input_filter(void)
         D.system_err = ERR_ESTOP;
         run_seq_init();
         act_abort_all();
+        io_force_clear(IO_FORCE_ALL);
     }
     bumper_check();
     stop_hold_check(stop_on);
@@ -726,7 +753,7 @@ static void jog_curve(int16_t *add, int16_t *other, int16_t *key, int16_t dir)
 
 static void jog_step(void)
 {
-    uint16_t bits = io_jog_bits();
+    uint16_t bits = (io_force_mask() != 0u) ? 0u : io_jog_bits();   /* 출력 시험 중 = 키 없음(FT-39) */
 
     D.jog_bits = (int16_t)bits;
     if ((bits == 0xFu) || (bits == 0u) || D.jog_stopping) {

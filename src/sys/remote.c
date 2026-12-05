@@ -4,6 +4,7 @@
 #include "agv/drive.h"
 #include "agv/frame.h"
 #include "agv/guide.h"
+#include "agv/io.h"
 #include "agv/param.h"
 #include "agv/run.h"
 #include "agv/seq.h"
@@ -80,13 +81,10 @@ static uint16_t state(uint16_t *reason)
 static uint16_t entry_ng(void)
 {
     if (param_get(P_COMM_LINK) != 1) { return NG_LINK; }
-    if (tune_active() || ((D.ui_mode != UI_AUTO) && (D.ui_mode != UI_JOG))) { return NG_MODE; }
+    if (tune_active() || ((D.ui_mode != UI_AUTO) && (D.ui_mode != UI_JOG)) || (io_force_mask() != 0u)) { return NG_MODE; }   /* 출력 시험 중(FT-39) */
     if (D.estop || D.stop_sw) { return NG_SAFETY; }
     if ((D.system_err != 0) || (D.stop_err != 0)) { return NG_ERROR; }
-    if (D.flag_ready || D.flag_run || D.flag_turn || D.flag_stopping || (D.vin_out != 0) || seq_is_active()
-        || (run_wait_left() >= 0) || run_auto_started() || ((D.ui_mode == UI_AUTO) && !run_is_idle())) {
-        return NG_RUNNING;
-    }
+    if (run_busy()) { return NG_RUNNING; }
     return NG_NONE;
 }
 
