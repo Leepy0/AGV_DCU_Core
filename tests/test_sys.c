@@ -1189,6 +1189,57 @@ static void test_rfid_retry(void)
     printf("  rfid retry ok\n");
 }
 
+/* 'J' 요청: 본문 15자('J'~플래그) + CRC-8 */
+static void send_j(const char *body)
+{
+    char b[24];
+    uint16_t f[15];
+    int i;
+
+    for (i = 0; i < 15; i++) { f[i] = (uint16_t)body[i]; }
+    sprintf(b, "%.15s%02X", body, (unsigned)frame_crc8(f, 15));
+    send_frame(b, 0);
+}
+
+static void send_m(void)
+{
+    static const uint16_t pl[2] = { 11, 1 };
+    uint16_t f[FRAME_LEN_MGMT_MAX];
+    uint16_t i, n = frame_build_m(f, '1', 'P', 'R', pl, 2);
+    for (i = 0; i < n; i++) { sys_scia_rx(f[i]); }
+}
+
+/* 'J'·'M' 수신 경로: RFID 재시도 후보 유지, 'M' 버퍼는 처리 뒤 비움 */
+static void test_rx_remote_mgmt(void)
+{
+    char b[24];
+    frame_stat_t before;
+
+    boot();
+    (void)param_set(P_STOP_LEN_MM, 100);
+    drive_up();
+    run_scan(20);
+    tag_frame(8, '4', 1);
+    run_scan(2);
+    before = *frame_stat();
+    sprintf(b, "J01%02dI000000000", AGV_ID);
+    send_j(b);
+    send_m();
+    run_scan(3);
+    assert(frame_stat()->ok == before.ok + 1 && frame_stat()->m_ok == before.m_ok + 1);
+    tag_frame(8, '5', 0);
+    run_scan(1);
+    assert(D.stop_pulses == (int16_t)(P.stop_len - 6));   /* test_rfid_retry 첫 경우와 같은 값 */
+
+    before = *frame_stat();
+    send_m();
+    run_scan(1);
+    send_m();
+    run_scan(1);
+    assert(frame_stat()->m_ok == before.m_ok + 2 && frame_stat()->m_busy == before.m_busy);
+    printf("  rx J M ok\n");
+}
+
 static void test_cross(void)
 {
     char b[32];
@@ -5581,6 +5632,7 @@ int main(void)
     test_stop_mid_pulse();
     test_risk_pause();
     test_rfid_retry();
+    test_rx_remote_mgmt();
     test_cross();
     test_cross_out();
     test_status_report();

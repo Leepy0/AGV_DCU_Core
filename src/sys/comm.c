@@ -5,7 +5,9 @@
 #include "agv/frame.h"
 #include "agv/hal.h"
 #include "agv/log.h"
+#include "agv/mgmt.h"
 #include "agv/param.h"
+#include "agv/remote.h"
 #include "agv/run.h"
 #include "agv/seq.h"
 #include "agv/stop.h"
@@ -95,7 +97,7 @@ void comm_rx_byte(uint16_t byte)
     if (D.ui_mode >= UI_IO_IN) { return; }
     ev = frame_feed(byte);
     if (frame_stat()->closed != closed) { s_flash = RX_FLASH_TICKS; }   /* 버린 프레임도 표시한다 (원본 동작) */
-    if (ev == FRAME_EV_NONE) { return; }
+    if ((ev == FRAME_EV_NONE) || (ev == FRAME_EV_MGMT)) { return; }   /* 'M' 은 frame.c 버퍼에서 comm_poll 이 꺼낸다 */
     next = (uint16_t)((s_head + 1u) & (COMM_QUEUE_LEN - 1u));
     if (next == s_tail) { return; }          /* 넘친 프레임은 ACS 재전송에 맡긴다 */
     s_q[s_head].f = *frame_rx();
@@ -430,6 +432,7 @@ static void dispatch(const rx_item_t *it)
 void comm_poll(void)
 {
     uint16_t n;
+    const uint16_t *m;
 
     rfid_tick();
     n = hal_sci_take_errors(HAL_SCI_A);
@@ -437,10 +440,16 @@ void comm_poll(void)
     while (s_tail != s_head) {
         const rx_item_t *it = &s_q[s_tail];
         if (it->ev == FRAME_EV_RFID_BAD) { rfid_bad(it); }
+        else if (it->f.b[1] == 'J') { remote_handle(it->f.b); }   /* RFID 재시도 후보는 건드리지 않는다 */
         else {
             dispatch(it);
             s_rfid.valid = 0;           /* 유효 프레임이 끼면 재시도 후보는 끝난다 */
         }
         s_tail = (uint16_t)((s_tail + 1u) & (COMM_QUEUE_LEN - 1u));
+    }
+    m = frame_mgmt(&n);
+    if (m != 0) {
+        mgmt_handle(m, n);
+        frame_mgmt_release();
     }
 }
