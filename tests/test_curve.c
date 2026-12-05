@@ -12,6 +12,7 @@
  * 인자 없이 돌리면 회귀 검사만 한다. 인자 sweep 은 미지수(LOS, 속도 루프 지연)를 훑은 표를 낸다.
  * one2 는 한 조건(trace 가능, 스캔 인자 있음).
  * 스캔 1: 센서가 6.3 ms(실측)마다만 LED 를 새로 읽는다. 응답은 마지막 스캔 때 자세(2 ms 자세 기록에서 가장 가까운 것).
+ * weave 는 긴 차 직선 사행 한 조건(차체 요 전달 모형·테이프 굴곡·차 치수 선택 항, s_y). 기본은 꺼짐 = 위 모형 그대로.
  */
 #include <assert.h>
 #include <math.h>
@@ -45,7 +46,7 @@
 #define RAW_START   0x04
 #define PITCH_MM    6.89f
 #define TAPE_MM     10.0f
-#define WB_MM       600.0f
+#define WB_MM       s_wb
 #define TURN_SCALE  1.023f      /* 회전 보정비 */
 #define GD_MM       s_gd
 #define RPM_MAX     3540.0f
@@ -149,7 +150,7 @@ typedef struct {
 /* 모형 어긋남: 실제 휠 간격·GD 배율, 왼쪽 펄스 손실 %, 오른쪽 바퀴 이동 배율 */
 static struct { float wbx, gdx, slip, wr, pl; } s_m = { 1.0f, 1.0f, 0.0f, 1.0f, 1.0f };   /* pl: 실제 펄스 길이 배율(두 바퀴) */
 
-static struct { float x, y, th, rpm[2], acc[2], s, drop, tq[2]; } s_v;
+static struct { float x, y, th, rpm[2], acc[2], s, drop, tq[2]; float wq[256], wb, wbd, te, ye; int wi; } s_v;   /* wq~wi: s_y 차체 요 모형 상태 */
 /* 1: 바퀴가 지령 rpm 대신 토크 지령(DAC)을 따른다. 앱 analysis/speedloop 맞춤 (가): 0.64 rpm/DAC, τ 10.7 ms, 순수 지연 6.2 ms.
  * 속도 PI 가 고리 안에 들어가 TST 0(기본 루프)·2(예전 루프)가 갈린다. 증분 모형이라 DAC 상한 4000 = 2560 rpm(27 m/min) 아래에서만 쓴다 */
 static int s_tqp;
@@ -159,6 +160,18 @@ static uint16_t s_adc;          /* 0 아니면 배터리 ADC(sim 이 부팅 뒤 
 static int16_t s_hr_top, s_hr_bat;   /* 0 아니면 조향 여유 확보 저장 최고 rpm·전압(sim 이 부팅 뒤 넣는다) */
 #endif
 static float s_gd = 250.0f;     /* 센서 거리(모형과 GD 같음) */
+static float s_wb = 600.0f;     /* 휠 간격 mm(모형과 WW 같음) */
+/* 긴 차 사행 선택 항. 기본(on 0·ym 0·wa 0·kp 0·dia 0·gear 60)은 예전 그대로.
+ * 차체 요 = 엔코더(바퀴 기구학) 요가 ym 모형을 거친 것. 바퀴·엔코더 펄스는 그대로, 차체 방위·센서 자리만 바뀐다 */
+static struct {
+    int   on;               /* sim 이 weave 지표를 모은다(시간 n 틱에 끝) */
+    int   ym;               /* 0 없음, 1 지연(k 배·tau s 순수 지연), 2 2차 공진(fn Hz·zeta, DC 이득 1) */
+    float k, tau, fn, zeta;
+    float wa, wl;           /* 테이프 굴곡 진폭·파장 mm(wa 0 = 곧음). 직선 구간만 */
+    int   kp, ki, gear, dia;/* K_P·K_I 파라미터(0 = 그대로 = 60·5), 감속기, 바퀴 지름 mm(0 = 파라미터 그대로) */
+    float bump, y0;         /* 앞 범퍼(구동축 앞 mm), 출발 옆 자리 mm(+ 왼쪽) */
+    int   n;
+} s_y = { 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, 60, 0, 0.0f, 0.0f, 0 };
 static float s_cross_x, s_cross_w;   /* 교차 테이프 x mm·폭 mm. 폭 0 = 없음 */
 static const case_t *s_c;
 static float s_st[6000], s_wd[6000], s_j[6000];
@@ -210,7 +223,16 @@ static void path(float s, float *px, float *py, float *tx, float *ty)
     float arc = (s_c->r_mm > 0.0f) ? s_c->r_mm * s_c->deg * PI_F / 180.0f : 0.0f;
     float x = LEAD_MM, y = 0.0f, h = 0.0f, rem = s - LEAD_MM;
     int k, n = (s_c->mode == 5) ? 2 : 1;      /* mode 5: 같은 반경으로 반대쪽 원호를 잇는 S 곡선 */
-    if ((s <= LEAD_MM) || (arc <= 0.0f)) { *px = s; *py = 0.0f; *tx = 1.0f; *ty = 0.0f; return; }
+    if ((s <= LEAD_MM) || (arc <= 0.0f)) {
+        *px = s; *py = 0.0f; *tx = 1.0f; *ty = 0.0f;
+        if (s_y.wa > 0.0f) {    /* 테이프 굴곡: 옆 wa·sin(2π s / wl). s 를 x 로 본다(진폭 ≪ 파장) */
+            float a = 2.0f * PI_F * s / s_y.wl, g = s_y.wa * 2.0f * PI_F / s_y.wl * cosf(a);
+            *py = s_y.wa * sinf(a);
+            *tx = 1.0f / sqrtf(1.0f + g * g);
+            *ty = g * *tx;
+        }
+        return;
+    }
     for (k = 0; k < n; k++) {
         float kap = (float)(k ? -s_c->dir : s_c->dir) / s_c->r_mm;
         float l = (rem < arc) ? rem : arc, a = l * kap;
@@ -318,6 +340,27 @@ static void sensor_reply(float u, float slant, int seen)
     send_h(bits, leds);
 }
 
+/* 차체 요 속도(2 ms 한 걸음). 엔코더 기구학만 따른 방위·옆 자리(te·ye)도 적분한다(센서 대 엔코더 예측 비교) */
+static float body_yaw(float we, float v)
+{
+    float w = we;
+    s_v.te += we * 0.002f;
+    s_v.ye += v * sinf(s_v.te) * 0.002f;
+    if (s_y.ym == 1) {
+        int d = (int)(s_y.tau / 0.002f + 0.5f);
+        s_v.wq[s_v.wi & 255] = we;
+        w = s_y.k * s_v.wq[(s_v.wi - d) & 255];
+        s_v.wi++;
+    }
+    else if (s_y.ym == 2) {
+        float wn = 2.0f * PI_F * s_y.fn;
+        s_v.wbd += (wn * wn * (we - s_v.wb) - 2.0f * s_y.zeta * wn * s_v.wbd) * 0.002f;
+        s_v.wb += s_v.wbd * 0.002f;
+        w = s_v.wb;
+    }
+    return w;
+}
+
 static void plant(void)
 {
     float k = 1000.0f / 60.0f / P.one_meter_rpm;      /* rpm → mm/s */
@@ -361,7 +404,9 @@ static void plant(void)
         s_hx[0] = s_v.x;
         s_hy[0] = s_v.y;
         s_hth[0] = s_v.th;
-        s_v.th += (vr - vl) / (WB_MM * TURN_SCALE * s_m.wbx) * 0.002f;
+        {   float we = (vr - vl) / (WB_MM * TURN_SCALE * s_m.wbx);    /* 엔코더 기구학 요 속도 */
+            s_v.th += (s_y.ym ? body_yaw(we, v) : we) * 0.002f;
+        }
         s_v.x += v * cosf(s_v.th) * 0.002f;
         s_v.y += v * sinf(s_v.th) * 0.002f;
     }
@@ -372,6 +417,27 @@ static void scan(void)
     int i;
     for (i = 0; i < 5; i++) { sys_tick_2ms(); }
     sys_scan();
+}
+
+/* weave 표본(8 s 뒤부터 10 ms 마다): 앞 범퍼·센서 점의 테이프 옆 편차, 엔코더 기구학 예측 센서 자리, 바퀴 좌우 차 실제·지령 */
+#define WV_N 12000
+static struct { int n; float x0, x1, b[WV_N], s[WV_N], e[WV_N], rd[WV_N], cd[WV_N]; } s_wv;
+
+static float tape_y(float x) { return (s_y.wa > 0.0f) ? s_y.wa * sinf(2.0f * PI_F * x / s_y.wl) : 0.0f; }
+
+static void wv_sample(int t, float u, int seen)
+{
+    float c = cosf(s_v.th), s = sinf(s_v.th);
+    int i = s_wv.n;
+    if ((t < 800) || (i >= WV_N)) { return; }
+    s_wv.b[i] = s_v.y + s_y.bump * s - tape_y(s_v.x + s_y.bump * c);
+    s_wv.s[i] = seen ? -u : (float)s_c->leds * PITCH_MM / 2.0f;
+    s_wv.e[i] = s_v.ye + GD_MM * sinf(s_v.te);
+    s_wv.rd[i] = s_v.rpm[0] - s_v.rpm[1];
+    s_wv.cd[i] = (float)(D.w_cmd[0] - D.w_cmd[1]);
+    if (i == 0) { s_wv.x0 = s_v.x; }
+    s_wv.x1 = s_v.x;
+    s_wv.n++;
 }
 
 static void sim(const case_t *c, res_t *r)
@@ -399,6 +465,7 @@ static void sim(const case_t *c, res_t *r)
     s_c = c;
     s_v.s = GD_MM;
     if (c->mode == 4) { s_v.y = -c->deg * GUIDE_UNIT_MM; jog = 1; }
+    if (s_y.on) { s_v.y = s_v.ye = s_y.y0; end = 1e9f; s_wv.n = 0; }
     if (s_sa.on) {      /* 출발 자세: 경로 s0(곡선 위면 접선 방향) + 오른쪽 off_u 단위 + 방향 th_deg */
         float px, py, tx, ty;
         path(s_sa.s0, &px, &py, &tx, &ty);
@@ -423,7 +490,8 @@ static void sim(const case_t *c, res_t *r)
     for (t = 0; t < 60; t++) { scan(); }
     assert(sys_power_on());
     assert(param_set_ram(P_LEGACY_QUIRKS, (int16_t)c->lg) == 0);
-    assert(param_set_ram(P_GEAR_RATIO, 60) == 0);              /* 94.5 rpm 당 1 m/min */
+    if (s_y.dia) { assert(param_set_ram(P_WHEEL_DIA_MM, (int16_t)s_y.dia) == 0); }
+    assert(param_set_ram(P_GEAR_RATIO, (int16_t)s_y.gear) == 0);   /* 기본 60: 94.5 rpm 당 1 m/min */
     assert(param_set_ram(P_WHEEL_BASE_MM, (int16_t)(WB_MM / 10.0f)) == 0);
     assert(param_set_ram(P_GUIDE_DIST_MM, (int16_t)GD_MM) == 0);
     assert(param_set_ram(P_SPEED_HIGH, (int16_t)c->drs) == 0);
@@ -437,6 +505,8 @@ static void sim(const case_t *c, res_t *r)
     if (s_kp) { assert(param_set_ram(P_STEER_KP, (int16_t)s_kp) == 0); }
     if (s_ki) { assert(param_set_ram(P_STEER_KI, (int16_t)s_ki) == 0); }
 #endif
+    if (s_y.kp) { assert(param_set_ram(P_STEER_KP, (int16_t)s_y.kp) == 0); }
+    if (s_y.ki) { assert(param_set_ram(P_STEER_KI, (int16_t)s_y.ki) == 0); }
 
     host.bus_in[BUS_IN_A] &= (uint16_t)~RAW_START;
     scan();
@@ -451,7 +521,7 @@ static void sim(const case_t *c, res_t *r)
         int in_curve = (arc > 0.0f) && (s_v.s > LEAD_MM) && (s_v.s <= LEAD_MM + arc);
         int after = (arc > 0.0f) ? (s_v.s > LEAD_MM + arc) : (s_v.s > step_at);
 
-        if (s_v.s >= end) { break; }
+        if ((s_v.s >= end) || (s_y.on && (t >= s_y.n))) { break; }
         if (seen && (fabsf(u) > (float)c->leds * PITCH_MM / 2.0f + TAPE_MM)) { seen = 0; }
         if ((c->mode == 3) && (s_v.s > step_at) && (s_v.s <= step_at + 100.0f)) {
             seen = (s_v.s > step_at + 45.0f) && (s_v.s <= step_at + 45.0f + c->deg);
@@ -641,12 +711,13 @@ printf("T %6.0f %d dev %6.1f pos %3d trk %d out %6.0f v %5d rpm %5.0f %5.0f risk
 #endif
             printf("\n");
         }
+        if (s_y.on) { wv_sample(t, u, seen); }
         in_prev = in_curve;
         px = s_v.x;
         py = s_v.y;
     }
     r->err = D.stop_err ? D.stop_err : D.system_err;
-    if (s_v.s < end) { r->err = r->err ? r->err : -1; }        /* 끝까지 못 갔다 */
+    if ((s_v.s < end) && !s_y.on) { r->err = r->err ? r->err : -1; }        /* 끝까지 못 갔다 */
     r->rms = (n > 0) ? sqrtf(sum2 / n) : 0.0f;
     r->v_avg = (n > 0) ? vsum / n : 0.0f;
     r->tail_pp = (st_n > 0) ? tail_hi - tail_lo : 0.0f;
@@ -2792,6 +2863,84 @@ static int xs_check(void)
 }
 #endif
 
+/* f Hz 성분(1차 추세 뺀 뒤, f 의 온 주기만큼): 진폭, 위상 rad */
+static float dft1(const float *v, int n, float f, float *ph)
+{
+    double sx = 0, sy = 0, sxx = 0, sxy = 0, re = 0, im = 0, a, b;
+    int i, m = (int)((double)(int)(n * 0.01 * f) / f * 100.0);
+    for (i = 0; i < m; i++) { sx += i; sy += v[i]; sxx += (double)i * i; sxy += (double)i * v[i]; }
+    b = (m * sxy - sx * sy) / (m * sxx - sx * sx);
+    a = (sy - b * sx) / m;
+    for (i = 0; i < m; i++) {
+        double d = v[i] - a - b * i, w = 2.0 * PI_F * f * i * 0.01;
+        re += d * cos(w);
+        im -= d * sin(w);
+    }
+    *ph = (float)atan2(im, re);
+    return (float)(2.0 * sqrt(re * re + im * im) / m);
+}
+
+/* x 가 y 보다 늦은 위상 rad(-π~π) */
+static float lag(float py, float px) { float d = py - px; while (d > PI_F) { d -= 2.0f * PI_F; } while (d <= -PI_F) { d += 2.0f * PI_F; } return d; }
+
+/* 긴 차 직선 사행 한 조건. car 1 긴 차(WW 1000·GD 300·감속기 60·바퀴 203·범퍼 1127.5), 0 기준 차(600·250·40·202, 범퍼 500 가정).
+ * ym 0 없음, 1 지연(a = k, b = tau s), 2 공진(a = fn Hz, b = zeta). 굴곡 wa mm·wl m. 바퀴 1차 지연 0.1 s, wide, DRS 31, 속도 = LOS.
+ * 한 줄: 범퍼 95%·최대·끝 7 s 최대 mm, 사행 주기 s(범퍼 ±2 mm 영점 교차), 센서 편차 95%·최대 단위,
+ * 그 주기에서 바퀴 좌우 차 실제/지령 배·지연 도, 센서 편차/엔코더 기구학 예측 배·지연 s */
+static uint32_t s_wvh;      /* 마지막 weave 의 조향 출력 해시 */
+static int wv_run(int car, int kp, int ki, int los, int ym, float a, float b, float wa, float wl, float sec, float y0u)
+{
+    case_t c = { 32, 0.0f, 0.0f, 1, los, los, 31, 0.1f, 0, 0 };
+    res_t r;
+    static float tb[WV_N], ts[WV_N];
+    float p95b, p95s, mxb = 0.0f, mxs = 0.0f, end7 = 0.0f, per = 0.0f, pr, pc, ps, pe, ar, ac, as, ae;
+    int i, zc = 0, sg = 0, n;
+    s_y.on = 1; s_y.ym = ym; s_y.kp = kp; s_y.ki = ki;
+    if (ym == 1) { s_y.k = a; s_y.tau = b; assert((int)(b / 0.002f + 0.5f) < 256); }
+    if (ym == 2) { s_y.fn = a; s_y.zeta = b; }
+    s_y.wa = wa; s_y.wl = wl * 1000.0f;
+    s_y.n = (int)(sec * 100.0f);
+    s_y.y0 = y0u * GUIDE_UNIT_MM;
+    s_wb = car ? 1000.0f : 600.0f;
+    s_gd = car ? 300.0f : 250.0f;
+    s_y.gear = car ? 60 : 40;
+    s_y.dia = car ? 203 : 202;
+    s_y.bump = car ? 1127.5f : 500.0f;
+    sim(&c, &r);
+    s_wvh = r.hash;
+    n = s_wv.n;
+    for (i = 0; i < n; i++) {
+        int q = (s_wv.b[i] > 2.0f) ? 1 : ((s_wv.b[i] < -2.0f) ? -1 : 0);
+        tb[i] = fabsf(s_wv.b[i]);
+        ts[i] = fabsf(s_wv.s[i]) / GUIDE_UNIT_MM;
+        if (tb[i] > mxb) { mxb = tb[i]; }
+        if (ts[i] > mxs) { mxs = ts[i]; }
+        if ((i >= n - 700) && (tb[i] > end7)) { end7 = tb[i]; }
+        if (q && sg && (q != sg)) { zc++; }
+        if (q) { sg = q; }
+    }
+    p95b = p95(tb, n);
+    p95s = p95(ts, n);
+    if (zc > 1) { per = 2.0f * (float)n * 0.01f / (float)zc; }
+    ar = ac = as = ae = pr = pc = ps = pe = 0.0f;
+    if ((per > 0.0f) && (n * 0.01f > per)) {
+        ar = dft1(s_wv.rd, n, 1.0f / per, &pr);
+        ac = dft1(s_wv.cd, n, 1.0f / per, &pc);
+        as = dft1(s_wv.s, n, 1.0f / per, &ps);
+        ae = dft1(s_wv.e, n, 1.0f / per, &pe);
+    }
+    printf("weave %s KP %d KI %d LOS %d(%.1f) 모형 %d %.2f %.2f 굴곡 %.1f/%.1f | 범퍼 95%% %5.1f 최대 %5.1f 끝7s %5.1f mm 주기 %4.2f s | 센서 95%% %4.2f 최대 %4.2f 단위"
+           " | 바퀴/지령 %.2f %3.0f도 | 센서/엔코더 %.2f %.2f s | 잃음 %d 위험 %d 오류 %d\n",
+           car ? "긴차" : "기준차", kp, ki, los, (n > 1) ? (s_wv.x1 - s_wv.x0) * 0.06f / ((float)(n - 1) * 0.01f) : 0.0f, ym, a, b, wa, wl, p95b, mxb, end7, per, p95s, mxs,
+           (ac > 0.0f) ? ar / ac : 0.0f, lag(pc, pr) * 180.0f / PI_F, (ae > 0.0f) ? as / ae : 0.0f, (per > 0.0f) ? lag(pe, ps) / (2.0f * PI_F) * per : 0.0f,
+           r.lost, r.risk, r.err);
+    memset(&s_y, 0, sizeof(s_y));
+    s_y.gear = 60;
+    s_wb = 600.0f;
+    s_gd = 250.0f;
+    return r.lost || r.err;
+}
+
 static void on_abort(int sig) { (void)sig; _exit(3); }
 
 int main(int argc, char **argv)
@@ -2805,6 +2954,10 @@ int main(int argc, char **argv)
     signal(SIGABRT, on_abort);
     setvbuf(stdout, 0, _IONBF, 0);
     if (xs_main(argc, argv)) { return 0; }
+    if ((argc > 10) && (strcmp(argv[1], "weave") == 0)) {   /* weave car(1 긴 차) K_P K_I LOS 모형(0·1·2) a b 굴곡_mm 파장_m [초 60 [출발 옆 단위 3]] */
+        return wv_run(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]), atoi(argv[6]), (float)atof(argv[7]), (float)atof(argv[8]),
+                      (float)atof(argv[9]), (float)atof(argv[10]), (argc > 11) ? (float)atof(argv[11]) : 60.0f, (argc > 12) ? (float)atof(argv[12]) : 3.0f);
+    }
     if ((argc > 1) && (strcmp(argv[1], "sweep") == 0)) { sweep(); return 0; }
     if ((argc > 1) && (strcmp(argv[1], "acc") == 0))   { acceptance(); return 0; }
     if ((argc > 1) && (strcmp(argv[1], "acc2") == 0))  { acceptance2(); return 0; }
@@ -3126,6 +3279,13 @@ int main(int argc, char **argv)
 #if AGV_DEV_TESTS
     s_tst = 0;
 #endif
+    {   /* weave: 지연 모형 1배·0 s 는 모형 없음과 조향 출력 수열이 한 비트까지 같다(긴 차 치수·굴곡 경로 포함) */
+        uint32_t h0;
+        (void)wv_run(1, 40, 1, 20, 0, 0.0f, 0.0f, 1.5f, 3.0f, 20.0f, 3.0f);
+        h0 = s_wvh;
+        (void)wv_run(1, 40, 1, 20, 1, 1.0f, 0.0f, 1.5f, 3.0f, 20.0f, 3.0f);
+        assert(s_wvh == h0);
+    }
     printf("test_curve ok\n");
     return 0;
 }
