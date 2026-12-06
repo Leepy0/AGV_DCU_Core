@@ -961,6 +961,7 @@ static void tk_run(int remote, fnd_t *out, int16_t *drs)
         out[k] = tx();
         if (k == TK_SAVE_STEP) {                        /* 확정: FND 도 SAVE(본체 키와 같은 표시) */
             assert(tx_is(&out[k], "SAVE "));
+            if (remote) { last_log('T', 'K'); }         /* 원격 저장 흔적 */
             ticks(110);                                 /* SAVE 1 s 뒤 */
         }
         else if (tune_state() == TUNE_WAIT) {           /* 메뉴·입력 칸: FND = tune_text() */
@@ -1044,7 +1045,84 @@ static void test_tk_link(void)
     ticks(10);
     assert(D.stop_sw == 0);
     assert(tk(KEY_UP, &r)); ng_is(&r, "TK", MGMT_NG_MODE);
+
+    assert(ta(&r)); ok_is(&r, "Ta", 1);                 /* 튜닝 아닌 'M'(ST 폴링)은 키 입력을 잇지 않는다 */
+    for (k = 0; k < 30; k++) { ticks(19); assert(ask("07", '1', "ST", 0, 0, &r)); }
+    assert(tk(KEY_UP, &r)); ng_is(&r, "TK", MGMT_NG_MODE);
     printf("  TK link loss ok\n");
+}
+
+static void restart_once(void) { run_restart_now(); sys_host_mid = 0; }   /* 연속 시험 회 사이 재출발(ident run_restart_now) */
+
+/* 끊김이 연속 시험 회 사이(서 있고 재출발 요청만 있는 틱)에 걸려도 STOP */
+static void test_tk_gap(void)
+{
+    reply_t r;
+    int k, seen = 0;
+
+    boot_w();
+    assert(ta(&r)); ok_is(&r, "Ta", 1);
+    ticks(199);
+    sys_host_mid = restart_once;
+    tick();                                             /* 마지막 'M' 뒤 200 틱 = 끊김 판정 틱 */
+    for (k = 0; k < 400; k++) { tick(); if (D.stop_sw) { seen = 1; } }
+    assert(seen && !D.flag_run && (D.vin_out == 0));
+    printf("  TK link loss between runs ok\n");
+}
+
+/* ACS 프레임(SCI-A). fmt = 종류부터 BCC 앞까지(호기 %02d), code = 명령 자리 */
+static void acs_frame(const char *fmt, char code)
+{
+    char b[24];
+    uint16_t f[24];
+    int i, n;
+
+    n = sprintf(b, fmt, AGV_ID);
+    b[8] = code;
+    for (i = 0; i < n; i++) { f[i] = (uint16_t)(unsigned char)b[i]; }
+    sys_scia_rx(FRAME_STX);
+    for (i = 0; i < n; i++) { sys_scia_rx(f[i]); }
+    sys_scia_rx(frame_checksum(f, (uint16_t)n));
+    sys_scia_rx(FRAME_ETX);
+}
+
+static int still(void) { return !D.run_restart && !D.wait_start && !D.flag_ready && !D.flag_run && (D.vin_out == 0); }
+
+/* TA: 자동 대기의 남은 예약 정리(장애물 끔·교차선·스테이션), 튜닝 중 ACS 출발(C 1·N·W 1·W 2) 무시, SW 1 예약 중 거부 */
+static void test_ta_auto(void)
+{
+    reply_t r;
+
+    boot_w();
+    assert(one("SW", 1, &r)); ok_is(&r, "Sw", 1);
+    assert(ta(&r)); ng_is(&r, "TA", MGMT_NG_RUNNING);  /* START 누름 예약 중 */
+    ticks(10);
+    press(RAW_STOP);
+    ticks(50);
+    assert(run_is_idle() && !run_busy());
+
+    D.obs_use = 0;                                      /* 태그 장애물 끔(OBS_OFF)이 남은 정지 */
+    D.tape_turn_dir = 1;
+    acs_station_set(0, 101, 1);
+    assert(ta(&r)); ok_is(&r, "Ta", 1);
+    assert(D.obs_use == 1 && D.tape_turn_dir == 0 && acs_station_get(0) == 0);
+
+    acs_frame("C1B%02dC000", '1');                      /* 출발 명령 */
+    ticks(5);
+    assert(still());
+    acs_frame("N1B%02d101000000000", '1');              /* 스테이션 명령 */
+    ticks(5);
+    assert(still());
+    acs_frame("W1B%02dC00000000000", '1');              /* 교통 출발 */
+    ticks(5);
+    assert(still());
+    acs_frame("W1B%02dC00000000000", '2');              /* 교통 취소(대기 뒤 출발) */
+    ticks(5);
+    assert(still() && D.obs_use == 1);                  /* 장애물 끔도 튜닝 중 아님 */
+    (void)tx();
+    ticks(150);
+    assert(still() && tune_state() == TUNE_WAIT);
+    printf("  TA auto leftovers, ACS start ignored ok\n");
 }
 
 int main(void)
@@ -1070,6 +1148,8 @@ int main(void)
     test_ta();
     test_tk();
     test_tk_link();
+    test_tk_gap();
+    test_ta_auto();
     printf("test_mgmt ok\n");
     return 0;
 }

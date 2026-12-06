@@ -95,30 +95,12 @@ static void halt(void)
     s_rm.rel = 0;
 }
 
-/* 자동이 나중에 실행할 예약을 버린다: 회전·방향 전환·시퀀스 요청·교차로·교차선·센서 정지·정지 거리·출발.
- * 원격으로 옮긴 차가 복귀하자마자 스스로 움직이지 않게. 출력은 건드리지 않는다(수동 전환과 같이) */
-static void discard(void)
-{
-    uint16_t id;
-
-    for (id = 0; id < SEQ_MAX; id++) { seq_cancel(id); }   /* 진입·원격 중 시퀀스는 돌지 않는다: 요청 칸만 지운다 */
-    acs_cross_clear();
-    run_tape_req_clear();
-    tagact_fs_clear();
-    run_dir_change(0);
-    D.turn_motion = D.turn_pulses = 0;
-    D.flag_stopping = 0;
-    D.stop_pulses = 0;
-    D.run_restart = 0;
-    D.wait_start = 0;
-}
-
 static void enter(void)
 {
     int16_t ident = s_rm.ident;
 
     clear_state();
-    discard();
+    run_pending_clear();
     s_rm.ident = ident;
     s_rm.on = 1;
     s_rm.prev_ui = D.ui_mode;
@@ -141,7 +123,7 @@ static void leave(void)
     D.amp_run = 0;
     D.vin_out = 0;
     D.remote_rpm[0] = D.remote_rpm[1] = 0;
-    discard();
+    run_pending_clear();
     guide_comm_clear();          /* 원격 중 깨진 가이드 응답이 쌓은 오류: 복귀하자마자 가이드 오류로 서지 않게 */
     run_rail_cut_clear();        /* 원격 주행 거리: 나간 뒤 처리되는 마지막 응답(선 없음)이 선 이탈 오류가 되지 않게 */
 }

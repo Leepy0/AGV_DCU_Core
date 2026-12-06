@@ -31,7 +31,7 @@ typedef struct {
     uint16_t n;                               /* 응답 페이로드 바이트 수 */
     uint16_t pl[FRAME_MGMT_PAYLOAD_MAX];      /* 응답 페이로드 바이트 */
     uint16_t tx[FRAME_LEN_MGMT_MAX];          /* 응답 프레임 */
-    uint16_t tk;                              /* 튜닝 키 입력(TA·TK 수락 때 켬): 1 + 마지막 'M' 뒤 틱. 0 = 없음 */
+    uint16_t tk;                              /* 튜닝 키 입력(TA·TK 수락 때 켬): 1 + 마지막 튜닝 'M'(TA·TK·TX) 뒤 틱. 0 = 없음 */
 } mgmt_buf_t;
 
 /* .ebss(RAML1) 여유가 적어 RAMM1(cmd 의 mgmt_ram)에 둔다. 처리마다 다시 채우므로 초기화가 필요 없다(tk 는 튜닝 아니면 mgmt_poll 이 지운다).
@@ -275,7 +275,11 @@ static uint16_t do_ta(void)
 
     if ((ng == 0u) && ((D.ui_mode != UI_AUTO) || (io_force_mask() != 0u))) { ng = MGMT_NG_MODE; }
     if (ng != 0u) { return ng; }
-    if (!tune_active()) {
+    if (!tune_active()) {               /* 자동 대기의 남은 것 정리: 부팅 튜닝과 같은 상태로 */
+        run_pending_clear();
+        D.obs_use = 1;                  /* 태그 장애물 끔(OBS_OFF)은 정지 뒤에도 남는다 */
+        run_standby_auto_off();         /* ACS 대기 보고·스테이션: 튜닝 중 ACS 배차 없음 */
+        acs_station_reset();
         tune_arm();
         logw('T', 'A', 0);
     }
@@ -294,9 +298,9 @@ static uint16_t do_tk(uint16_t key)
     if (!tune_active() || (s_mg.tk == 0u)) { return MGMT_NG_MODE; }
     if (key == MGMT_TK_START) {
         run_remote_switch(RUN_SW_START);
-        logw('T', 'K', (int16_t)key);              /* 주행 시작만 남긴다(편집 키는 많다) */
+        logw('T', 'K', (int16_t)key);              /* 주행 시작·저장만 남긴다(편집 키는 많다) */
     }
-    else { (void)ui_tune_key(key); }
+    else if (ui_tune_key(key) == 2) { logw('T', 'K', (int16_t)key); }   /* 저장(확정·SV)도 남긴다 */
     put8(0);
     return 0;
 }
@@ -359,13 +363,15 @@ void mgmt_poll(void)
     const uint16_t *m = frame_mgmt(&n);
 
     if (!tune_active()) { s_mg.tk = 0; }
+    if (s_mg.tk != 0u) {
+        if ((m != 0) && (m[6] == 'T')) { s_mg.tk = 1; }   /* 튜닝 명령(TA·TK·TX)만 잇는다: 다른 클라이언트의 ST 폴링 등은 아님 */
+        else if (++s_mg.tk > TK_QUIET_TICKS) {             /* 끊김(FT-41): 키 입력 해제, 주행·시험 중이면 STOP 스위치 길 */
+            s_mg.tk = 0;
+            if (run_busy() || D.run_restart || tune_busy()) { run_remote_switch(RUN_SW_STOP); }   /* 시험 회 사이(서 있고 재출발 대기)도 */
+        }
+    }
     if (m != 0) {
-        if (s_mg.tk != 0u) { s_mg.tk = 1; }
         mgmt_handle(m, n);
         frame_mgmt_release();
-    }
-    else if ((s_mg.tk != 0u) && (++s_mg.tk > TK_QUIET_TICKS)) {   /* 끊김(FT-41): 키 입력 해제, 주행 중이면 STOP 스위치 길 */
-        s_mg.tk = 0;
-        if (run_busy()) { run_remote_switch(RUN_SW_STOP); }
     }
 }

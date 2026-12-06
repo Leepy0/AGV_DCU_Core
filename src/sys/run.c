@@ -128,7 +128,8 @@ void     run_reset_request(void)    { s_run.reset_req = 1; }
 int      run_busy(void)
 {
     return D.flag_ready || D.flag_run || D.flag_turn || D.flag_stopping || (D.vin_out != 0) || seq_is_active()
-        || (run_wait_left() >= 0) || s_run.auto_start || ((D.ui_mode == UI_AUTO) && !s_run.idle) || sys_reboot_pending();
+        || (run_wait_left() >= 0) || s_run.auto_start || ((D.ui_mode == UI_AUTO) && !s_run.idle) || sys_reboot_pending()
+        || ((s_rsw.ticks > 0u) && (s_rsw.which == RUN_SW_START));   /* 'SW' 1 누름 중: 놓는 순간 출발 */
 }
 /* 출력 시험(FT-39)·'RB' 예약 중: 출발·조그 금지 */
 static int16_t start_blocked(void) { return (int16_t)((io_force_mask() != 0u) || sys_reboot_pending()); }
@@ -156,9 +157,28 @@ void     run_dir_change(int16_t c)  { s_run.dir_change = c; }
 int16_t  run_standby_num(void)      { return s_run.standby; }
 /* 시퀀스가 도는 동안 받은 ACS 출발은 기억해 둔다(b0 재출발, b1 출발 대기). 시퀀스가 끝나면 input_filter 가 건다. 시퀀스를 끝내는 정지·취소·STOP·비상 정지·오류
  * (run_seq_init)는 지운다. 시퀀스 스텝이 건 출발 대기(AGV_TURN 자동 출발, AGV_WAIT_START)는 여기 오지 않고 그대로 선다 */
-void     run_acs_restart(void)      { if (seq_is_active()) { s_run.start_hold |= 1; } else { D.run_restart = 1; } }
-void     run_acs_wait(void)         { if (seq_is_active()) { s_run.start_hold |= 2; } else { run_wait_start(); } }
+/* 튜닝 중은 버린다: 튜닝 주행은 사람의 START 만(태그·교차로 제어 없음) */
+void     run_acs_restart(void)      { if (tune_active()) { return; } if (seq_is_active()) { s_run.start_hold |= 1; } else { D.run_restart = 1; } }
+void     run_acs_wait(void)         { if (tune_active()) { return; } if (seq_is_active()) { s_run.start_hold |= 2; } else { run_wait_start(); } }
 void     run_standby_auto_off(void) { s_run.standby = 0; s_run.standby_auto = 0; }
+
+/* 자동이 나중에 실행할 예약을 버린다: 회전·방향 전환·시퀀스 요청·교차로·교차선·센서 정지·정지 거리·출발.
+ * 원격 조종 진입·복귀, 튜닝 'TA'. 출력은 건드리지 않는다(수동 전환과 같이) */
+void run_pending_clear(void)
+{
+    uint16_t id;
+
+    for (id = 0; id < SEQ_MAX; id++) { seq_cancel(id); }   /* 요청 칸만 지운다 */
+    acs_cross_clear();
+    run_tape_req_clear();
+    tagact_fs_clear();
+    run_dir_change(0);
+    D.turn_motion = D.turn_pulses = 0;
+    D.flag_stopping = 0;
+    D.stop_pulses = 0;
+    D.run_restart = 0;
+    D.wait_start = 0;
+}
 
 /* 0 이면 P_AUTO_START_SEC */
 int16_t run_wait_left(void) { return D.wait_start ? s_run.wait_sec : -1; }

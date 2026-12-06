@@ -202,6 +202,8 @@ static int dev_running(uint16_t st) { return (st >= TUNE_IDENT) && (((st - TUNE_
 #define dev_running(st) 0
 #endif
 
+int tune_busy(void) { return (s_tune.state == TUNE_BLD) || dev_running(s_tune.state); }
+
 static int measuring(void)
 {
     return ((s_tune.state == TUNE_BLD) || dev_running(s_tune.state)) && ident_want_h();   /* 선 찾기에서만 */

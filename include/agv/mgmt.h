@@ -11,10 +11,12 @@
  *     예약 중 = run_busy: 출발·조그·원격 진입·원격 주행 금지, 다시 RB 는 같은 예약. 응답 뒤 워치독 리셋(sys_reboot)
  *   IO 응답: 출력·멜로디 = 낸 값(강제 반영, 램프 복제 전), 강제 마스크 b31 = 멜로디
  * 튜닝(FT-40·41): 본체 키 튜닝 그대로, 끝 = RB
- *   TA: 정지·대기·자동 모드·출력 시험 아님 → tune_arm. 튜닝 중이면 다시 켜지 않고 키 입력만 켠다
+ *   TA: 정지·대기('SW' 1 누름 중 아님)·자동 모드·출력 시험 아님 → 남은 예약·장애물 끔·ACS 대기 정리 뒤 tune_arm. 튜닝 중이면 다시 켜지 않고 키 입력만 켠다
  *   TK: 키 하나(KEY_*) = 본체 키, MGMT_TK_START = 본체 START 스위치. TA 뒤에만(끊김 뒤 사유 2 → TA 다시)
- *   TX: 글자 5 · 점 비트 · 깜박임 비트 · tune_state · tune_menu 2. 글자 = 지금 FND(SAVE·오류·t3 결과 포함)
- *   끊김: 'M' 없이 2 s → 키 입력 해제, 주행 중이면 STOP 스위치(FT-41)
+ *   TX: 글자 5 · 점 비트 · 깜박임 비트 · tune_state · tune_menu 2. 글자 = 지금 FND(SAVE·오류·t3 결과 포함), 대문자
+ *     점·깜박임 비트: b0 = 첫 글자 ~ b4 = 끝 글자(예 'T2.1CH' 점 0x02, 고치는 자리 1 = 끝 글자 깜박임 0x10)
+ *   끊김: 튜닝 'M'(TA·TK·TX) 없이 2 s → 키 입력 해제, 주행·재출발 대기·시험 진행 중(tune_busy)이면 STOP 스위치(FT-41)
+ *   기록: TA, TK START·저장(확정·SV)
  * 'ID' 만 호기 자리 "**" 를 받는다(frame.h FRAME_MGMT_ANY_ID) */
 #ifndef AGV_MGMT_H
 #define AGV_MGMT_H

@@ -11,6 +11,7 @@
 #include "agv/seq.h"
 #include "agv/stop.h"
 #include "agv/tagact.h"
+#include "agv/tune.h"
 
 #define D agv_drive
 #define P param_dv
@@ -324,8 +325,8 @@ static void traffic_reset(void)
 {
     run_seq_init();
     run_reset_request();
-    run_wait_start();
-    D.obs_use = 0;
+    run_acs_wait();                     /* run_seq_init 뒤라 시퀀스 없음 = run_wait_start. 튜닝 중 무시 */
+    if (!tune_active()) { D.obs_use = 0; }   /* 튜닝 주행은 장애물 감시 유지 */
 }
 
 static void on_traffic(const uint16_t *b)
