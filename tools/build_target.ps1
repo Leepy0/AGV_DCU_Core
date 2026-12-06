@@ -16,8 +16,12 @@ Set-Location (Split-Path -Parent $PSScriptRoot)
 
 $cgt = 'C:\ti\ti-cgt-c2000_18.12.2.LTS\ti-cgt-c2000_18.12.2.LTS'
 $cl = "$cgt\bin\cl2000.exe"
-$flags = '-v28', '-ml', '-mt', '--c99', '--float_support=softlib', '-O2', '--opt_for_speed=2', '-g',
+$flags = '-v28', '-ml', '-mt', '--c99', '--float_support=softlib', '-O2', '-g',
          '--diag_warning=225', '--display_error_number', "-I$cgt\include", '-Iinclude', '-Ihal/f2808'
+# --opt_for_speed: 2 everywhere except these core modules (1: about 1% smaller .text; 0 measured the same size as 1).
+# They are not the drive control (motor, steer, run, stop, guide, hal ISRs stay at 2) but most still run once per 10 ms scan.
+$speed1 = 'ui', 'param', 'mgmt', 'frame', 'tune', 'seq', 'acs', 'log', 'storage', 'ident', 'curvelog', 'steerlog', 'rpmtest', 'gresp', 'wtest'
+function Speed($f) { if ($speed1 -contains $f.BaseName) { return '--opt_for_speed=1' } return '--opt_for_speed=2' }
 $devTests = 1
 $siteH = Join-Path $Site 'site.h'
 if (Test-Path $siteH) {
@@ -50,7 +54,7 @@ $coreObjs = @()
 foreach ($f in @(Get-ChildItem src/*.c, src/sys/*.c, hal/f2808/*.c, hal/f2808/*.asm)) {
     $o = Join-Path $coreDir ($f.BaseName + '.obj')
     if ($CoreCache -and (Test-Path $o)) { $coreObjs += $o; continue }
-    $coreObjs += Compile $f $coreDir $devFlag
+    $coreObjs += Compile $f $coreDir (@(Speed $f) + $devFlag)
 }
 if ($failed -ne 0) { Write-Output "COMPILE FAILED: $failed"; exit 1 }
 
@@ -72,7 +76,7 @@ if ($CoreLib -ne '') {
 
 $siteObjs = @()
 foreach ($f in @(Get-ChildItem "$Site/*.c")) {
-    $siteObjs += Compile $f $siteDir (@("-I$Site") + $devFlag + @($SiteDef -split ',' | Where-Object { $_ } | ForEach-Object { "-D$_" }))
+    $siteObjs += Compile $f $siteDir (@('--opt_for_speed=2', "-I$Site") + $devFlag + @($SiteDef -split ',' | Where-Object { $_ } | ForEach-Object { "-D$_" }))
 }
 if ($failed -ne 0) { Write-Output "COMPILE FAILED: $failed"; exit 1 }
 
