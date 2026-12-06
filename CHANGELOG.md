@@ -1,5 +1,10 @@
 # 변경 이력
 
+## v0.69.1 (2026-12-06, FLASH 감량. 동작 변경 없음)
+
+- 곡선 기록기 sin·cos: libm `sinf`·`cosf` 대신 -π\~π 접기 + 테일러 11차(`curvelog_sincos`). libm 큰 각 줄이기(`k_rem_pio2` 등) 링크 빠짐. 오차 1e-6 미만 시험. 주행 출력 같음, 기록의 테이프 반경만 반올림 차(0.2% 안)
+- 타깃 빌드: 주행 제어 밖 모듈(ui param mgmt frame tune seq acs log storage ident curvelog steerlog rpmtest gresp wtest)만 `--opt_for_speed=1`. motor steer run stop guide hal 은 2 그대로
+
 ## v0.69.0 (2026-12-06, 현장 도구(AFT) 원격: 관리 읽기·쓰기·튜닝 `M` + 원격 조종 `J`)
 
 주행 기본 동작은 그대로다(원격 조종 중이 아니면 `J`·`M` 쓰기는 주행 경로에 닿지 않는다). 모의·호스트 시험만 했고 실차 확인 전이다.
