@@ -143,6 +143,7 @@ int16_t  param_set(uint16_t idx, int16_t value);
 int16_t  param_set_ram(uint16_t idx, int16_t value);   /* param_set 과 같고 EEPROM 에 쓰지 않는다. 시험용 */
 /* 기본값 적용 후 전부 저장. 키패드 INT 77 */
 void     param_default(void);
+int16_t  param_default_value(uint16_t idx);   /* param_default·부팅이 넣는 값. 46~49(런타임 값)와 없는 번호는 0 */
 /* 기본값의 P_AGV_TYPE. 사이트 값이라 앱이 준다. 0 이 초기값 */
 void     param_default_type(int16_t kind);
 int16_t  param_quirk(uint16_t bit);

@@ -36,6 +36,7 @@ SECTIONS
    .ebss       : > RAML1,      PAGE = 1
    .esysmem    : > RAMH0,      PAGE = 1
    .bss        : > RAMM1,      PAGE = 1
+   mgmt_ram    : > RAMM1,      PAGE = 1   /* 관리 프레임('M') 응답 버퍼(mgmt.c). .ebss(RAML1) 여유가 적어 큰 모델에서 비는 RAMM1 에 둔다 */
    .const      : > FLASHAPP,   PAGE = 0
    .sysmem     : > RAMH0,      PAGE = 1
    test_keep   : { *(test_keep) . = 0xA40; *(test_keep_add) *(test_keep_rpm) *(test_keep_bld) *(curvelog_ram) *(gscan_ram) } > RAMH0, PAGE = 1   /* 시험 결과. codestart 가 지우지 않아 리셋에 남는다.
@@ -44,6 +45,7 @@ SECTIONS
                                                                        gscan_ram(t3.8 스캔 주기 시험 결과·시각 버퍼)은 그 뒤. 보존하지 않고 부팅 때 gresp_reset 이 지운다.
                                                                        . = 0xA40: agv_stopt 를 앞 이미지와 같은 0x3FAA40 에 둔다. 앞이 넘치면 링크가 실패한다 */
    steerlog_ram : > RAML0D,    PAGE = 1   /* 조향 기록기 agv_steerlog. 보존하지 않고 부팅 때 steerlog_reset 이 지운다. 현장 이미지(AGV_DEV_TESTS 0)는 비어 있다 */
+   remote_ram  : > RAMM1,      PAGE = 1   /* 원격 조종 상태(remote.c). .ebss(RAML1) 여유가 적어 M1 에 둔다. 부팅 때 remote_reset 이 지운다 */
 
    /* PIE 벡터 등 기존 DSP280x_Headers_nonBIOS.cmd 의 레지스터 섹션은 그대로 둔다 */
 }

@@ -40,8 +40,17 @@ void     io_out(uint16_t id, uint16_t on);
 uint32_t io_in_mask(void);                         /* 입력 ID 0~31 */
 uint32_t io_out_mask(void);                        /* 출력 ID 0~31 래치 */
 void     io_out_masks(uint32_t set, uint32_t clr); /* clr 먼저, 그다음 set */
-void     io_force(uint16_t id, uint16_t on, uint16_t ms);   /* 관리 프로토콜 OF */
+/* 출력 시험(관리 'OF'·'OC', FT-39). io_write 에서 논리 출력을 덮어쓴다. 논리 값(io_out_mask)은 그대로라 해제 = 논리 값 복귀
+ * 대상: 출력 ID 0~24 · 멜로디(IO_FORCE_SOUND, 마스크 b31). 앰프 출력 제외. 유지 시간 지나면 그 출력만 해제
+ * 관리 'OF' 는 핀 있는 것만 받는다(mgmt.c). 램프 복제(P_LAMP_EXT_USE) 대상 확장 출력은 복제 값이 강제 값을 덮는다
+ * STOP 스위치(관리 SW 2 포함)·비상정지는 전부 해제(run.c) */
+#define IO_FORCE_SOUND 0x40u
+#define IO_FORCE_ALL   0xFFu       /* io_force_clear: 전부 */
+int      io_force(uint16_t id, uint16_t on, uint16_t ms);   /* 0 = 받음, -1 = 대상 밖·ms 0 */
 void     io_force_clear(uint16_t id);
+uint32_t io_force_mask(void);                      /* 강제 중 비트. 0 이 아니면 시작 금지 */
+uint32_t io_out_now(void);                         /* 출력 ID 0~31, 강제 반영 */
+uint16_t io_sound_now(void);                       /* 멜로디, 강제 반영 */
 void     io_seq_keep(uint32_t mask);
 void     io_seq_outputs_off(void);                 /* Auto_Loading_Init 의 출력 OFF 대체 */
 void     io_write(void);                           /* 10 ms 끝 */

@@ -14,6 +14,7 @@ void     run_coordinate(void);      /* 10 ms, motor_run 앞 */
 void     run_seq(void);             /* 10 ms, motor_run 뒤. 시퀀스 스텝과 ACT */
 void     run_after_motor(void);     /* 10 ms, site_manual 뒤. error_check 후반 */
 void     run_encoder(uint16_t wheel, uint32_t period);   /* eCAP ISR */
+int16_t  run_ramp(int16_t v, int16_t target);            /* 조그 경사 한 틱: v 를 target 쪽으로 ACC·DCC. 원격 조종도 바퀴별로 쓴다 */
 
 int16_t  run_seek_rpm(void);              /* 분류 4·교차선 회전 앞 교차선 찾기 속도 rpm. SPN~min(계산값, LOS, SEEK_TAPE_MM ÷ 40 ms) */
 void     run_move_tape_start(int16_t kind);   /* 시퀀스 AGV_MOVE( 한계, TAPE… ): kind 3 바로 정지, 4 GD 정지. tagact_move_tape 가 부른다 */
@@ -41,6 +42,13 @@ void     run_rail_cut_clear(void);
 void     run_seq_init(void);               /* Auto_Loading_Init. 교차선 요청·센서 정지 요청도 지운다(run_tape_req_clear, tagact_fs_clear) */
 void     run_tape_req_clear(void);         /* 교차선 요청·GD 구간을 지운다. 다시 출발은 지우지 않는다(수동 전환은 ui.c 가 부른다) */
 void     run_reset_request(void);          /* Flag_Reset_control */
+int      run_busy(void);                   /* 1 = 주행·준비·회전·정지 중·출력·시퀀스·출발 대기·자동 출발·'SW' 1 누름 중. 원격 진입·관리 쓰기 공통 */
+/* 관리 'SW': 본체 스위치와 같은 경로. START·STOP 은 RUN_SW_TICKS 동안 누른 것처럼(놓는 순간 에지), 해제 = 리셋 요청 */
+#define  RUN_SW_START 1u
+#define  RUN_SW_STOP  2u
+#define  RUN_SW_RESET 3u
+#define  RUN_SW_TICKS 5u
+void     run_remote_switch(uint16_t which);
 void     run_wait_start(void);             /* Flag_Wait_Start = ON */
 void     run_wait_cancel(void);            /* Flag_Wait_Start = OFF */
 void     run_forback_input(uint16_t id);   /* 수동 방향 전환 입력. 기본 IN_IF_5 */
@@ -60,7 +68,8 @@ void     run_standby(int16_t id, int16_t reset);   /* reset: RUN_STANDBY_* 비�
 #define  RUN_STANDBY_SEQ    8   /* 시퀀스·ACT 의 대기 보고(v0.58.0): 출발 대기(wait_start)를 지우지 않고, 다음 출발(start_run)이 대기 번호·자동 재전송을 정리한다 */
 void     run_standby_clear(int16_t id);
 void     run_acs_restart(void);      /* ACS 출발 명령(C 1): run_restart. 시퀀스가 도는 동안은 기억해 두었다가 시퀀스가 끝난 뒤 건다(v0.58.0) */
-void     run_acs_wait(void);         /* ACS 출발 대기(N 스테이션 명령·교통 출발·C 4): run_wait_start. 같다 */
+void     run_acs_wait(void);         /* ACS 출발 대기(N 스테이션 명령·교통 출발·교통 취소·C 4): run_wait_start. 같다. 둘 다 튜닝 중 무시 */
 int16_t  run_standby_num(void);
 void     run_standby_auto_off(void);
+void     run_pending_clear(void);      /* 자동의 남은 예약(회전·방향 전환·시퀀스 요청·교차로·교차선·센서 정지·정지 거리·출발) 버림. 원격 진입·복귀, 'TA' */
 #endif
