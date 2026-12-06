@@ -1,4 +1,4 @@
-/* tune.h - 튜닝 모드. 전원을 켤 때 MODE + SET. 끝내려면 전원을 다시 켠다.
+/* tune.h - 튜닝 모드. 전원을 켤 때 MODE + SET, 또는 관리 'TA'(정지·대기·자동 모드). 끝내려면 전원을 다시 켠다(원격은 'RB').
  * 메뉴는 파라미터처럼 대·중·소 단계다. 키:
  *  MODE 같은 단계 다음 칸(결과 쪽은 다음 쪽), SET 아래 단계로·수정 시작·확정, RESET 한 단계 위·수정 취소
  *  (결과 쪽에서는 채택 빼기. 추천은 처음부터 채택이고 저장 쪽 SV n 에서 SET 하면 쓰기가 끝날 때까지 BUSY 뒤 RBOT),
@@ -63,7 +63,7 @@ extern const uint16_t tune_base_addr[TUNE_BASE_N];
 #define TUNE_NO_DATA (-32767)
 
 void     tune_reset(void);
-void     tune_arm(void);          /* 전원 투입 때 켠다 */
+void     tune_arm(void);          /* 전원 투입 때 켠다. 관리 'TA' 는 서 있는 자동 대기에서(그 밖 상태는 부팅 때와 같다) */
 void     tune_load(void);         /* 부팅: 가이드 부호·배율, 입력 L·상한을 되살린다 */
 int      tune_active(void);
 int      tune_ident_mode(void);   /* t3.1 을 골랐다 */

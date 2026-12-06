@@ -43,4 +43,7 @@ int16_t  ui_param_editable(uint16_t idx);               /* FND 에서 SET 으로
 int16_t  ui_param_store(uint16_t idx, int16_t v);      /* FND 확정·관리 'PW' 공통 저장. INT 77 = 기본값, 램프 91~93 = KEEP, TFB 후처리. 0 = 저장, -1 = 한계 밖 */
 int16_t  ui_lamp_ext(uint16_t i);
 void     ui_lamp_ext_set(uint16_t i, int16_t value);
+/* 관리 'TK'·'TX'(튜닝 원격). 본체 키·FND 와 같은 길 */
+int      ui_tune_key(uint16_t key);              /* 튜닝 키 하나: 본체 키와 같이 tune_key, 저장하면 SAVE 표시. 반환 = tune_key */
+uint16_t ui_fnd_text(char *c, uint16_t *flick);   /* 지금 FND 5자리 글자('0'~'9', '.', 'A'~'Z', '-', '_', ' '). 반환 = 점 비트, *flick = 깜박이는 자리 비트 */
 #endif

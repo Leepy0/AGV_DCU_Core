@@ -1,4 +1,4 @@
-/* test_mgmt.c - 관리 프레임('M') 읽기 ID ST PG PI PR IO · 쓰기 PW SW OF OC RB. hal/host 위에서 요청 → 10 ms 틱 → SCI-A 응답 */
+/* test_mgmt.c - 관리 프레임('M') 읽기 ID ST PG PI PR IO · 쓰기 PW SW OF OC RB · 튜닝 TA TK TX. hal/host 위에서 요청 → 10 ms 틱 → SCI-A 응답 */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -858,6 +858,195 @@ static void test_pw_menu(void)
     printf("  PW menu ok\n");
 }
 
+/* ---- 튜닝 원격 TA TK TX ---- */
+
+typedef struct { char c[5]; uint16_t dot, flick, state, menu; } fnd_t;
+
+static int ta(reply_t *r) { return ask("07", '6', "TA", 0, 0, r); }
+static int tk(uint16_t k, reply_t *r) { return one("TK", k, r); }
+static fnd_t tx(void)
+{
+    reply_t r;
+    fnd_t f;
+    uint16_t i;
+
+    assert(ask("07", '7', "TX", 0, 0, &r));
+    assert(strcmp(r.cmd, "Tx") == 0 && r.n == 10u);
+    for (i = 0; i < 5u; i++) { f.c[i] = (char)r.pl[i]; }
+    f.dot = r.pl[5];
+    f.flick = r.pl[6];
+    f.state = r.pl[7];
+    f.menu = (uint16_t)s16(&r.pl[8]);
+    assert(f.state == tune_state() && f.menu == tune_menu());
+    return f;
+}
+static int tx_is(const fnd_t *f, const char *s) { return memcmp(f->c, s, 5) == 0; }
+static void ui_remote(void) { D.ui_mode = UI_REMOTE; }   /* 틱 안(remote_tick 뒤)에서 원격 모드로 */
+
+/* TA: 정지·대기·자동만(FT-41), 출력 시험·원격과 배타. 튜닝 중 OF·PW·SW 1 거부, 다시 TA 는 그대로, RB 로 끝 */
+static void test_ta(void)
+{
+    reply_t r;
+    fnd_t f;
+
+    boot_w();
+    assert(ask("07", '7', "TX", 0, 0, &r)); ng_is(&r, "TX", MGMT_NG_MODE);   /* 튜닝 아님 */
+    assert(tk(KEY_UP, &r)); ng_is(&r, "TK", MGMT_NG_MODE);
+    assert(one("TA", 0, &r)); ng_is(&r, "TA", MGMT_NG_ARG);
+    (void)param_set_ram(P_COMM_LINK, 0);
+    assert(ta(&r)); ng_is(&r, "TA", MGMT_NG_LINK);
+    (void)param_set_ram(P_COMM_LINK, 1);
+    key_jog();
+    assert(ta(&r)); ng_is(&r, "TA", MGMT_NG_MODE);      /* 튜닝 표시·키는 자동 모드 */
+    key_auto();
+    sys_host_mid = ui_remote;
+    assert(ta(&r)); ng_is(&r, "TA", MGMT_NG_MODE);      /* 원격 조종 중 */
+    sys_host_mid = 0;
+    D.ui_mode = UI_AUTO;
+    assert(of(OUT_EXT_1, 1, 100, &r)); ok_is(&r, "Of", 1);
+    assert(ta(&r)); ng_is(&r, "TA", MGMT_NG_MODE);      /* 출력 시험 중 */
+    assert(one("OC", IO_FORCE_ALL, &r)); ok_is(&r, "Oc", 1);
+    press(RAW_START);
+    assert(D.flag_ready == 1);
+    assert(ta(&r)); ng_is(&r, "TA", MGMT_NG_RUNNING);
+    press(RAW_STOP);
+    ticks(50);
+    D.stop_err = ERR_PARAM_LIMIT;
+    assert(ta(&r)); ng_is(&r, "TA", MGMT_NG_SAFETY);
+    assert(one("SW", 3, &r)); ok_is(&r, "Sw", 1);
+    ticks(2);
+    assert(!tune_active());
+
+    assert(ta(&r)); ok_is(&r, "Ta", 1);
+    last_log('T', 'A');
+    assert(tune_active() && tune_state() == TUNE_WAIT && tune_menu() == 1000);
+    f = tx();
+    assert(tx_is(&f, "EE256"));                         /* 전원 투입 튜닝과 같이 1 s 칩 크기 */
+    ticks(100);
+    f = tx();
+    assert(tx_is(&f, "T1   ") && f.dot == 0u && f.flick == 0u);
+    assert(of(OUT_EXT_1, 1, 10, &r)); ng_is(&r, "OF", MGMT_NG_MODE);
+    assert(pw(P_SPEED_HIGH, 40, &r)); ng_is(&r, "PW", MGMT_NG_MODE);
+    assert(one("SW", 1, &r)); ng_is(&r, "SW", MGMT_NG_MODE);   /* 튜닝 시작은 TK START */
+    assert(tk(KEY_UP, &r)); ok_is(&r, "Tk", 1);
+    assert(ta(&r)); ok_is(&r, "Ta", 1);                 /* 튜닝 중 TA: 다시 켜지 않는다 */
+    assert(tune_menu() == 2000);
+    assert(one("TK", 0, &r)); ng_is(&r, "TK", MGMT_NG_ARG);
+    assert(one("TK", KEY_MODE + KEY_SET, &r)); ng_is(&r, "TK", MGMT_NG_ARG);   /* 키 하나만 */
+    assert(one("TK", 0x80, &r)); ng_is(&r, "TK", MGMT_NG_ARG);
+    { static const uint16_t x[1] = { 0 }; assert(ask("07", '7', "TX", x, 1, &r)); ng_is(&r, "TX", MGMT_NG_ARG); }
+    assert(tune_menu() == 2000);
+    assert(one("RB", 0xA5, &r)); ok_is(&r, "Rb", 1);    /* 끝 = 재부팅(FT-41) */
+    printf("  TA ok\n");
+}
+
+/* TK = 본체 키와 같은 길: 같은 키 차례면 FND(TX)·메뉴·저장 값이 같다 */
+#define TK_STEPS 17
+#define TK_SAVE_STEP 12
+static const uint16_t s_tk_keys[TK_STEPS] = {
+    KEY_UP, KEY_UP, KEY_DOWN, KEY_DOWN, KEY_SET, KEY_SET, KEY_UP, KEY_SHIFT, KEY_UP, KEY_RESET,
+    KEY_SET, KEY_UP, KEY_SET, KEY_UP, KEY_RESET, KEY_UP, KEY_SET
+};
+
+static void tk_run(int remote, fnd_t *out, int16_t *drs)
+{
+    reply_t r;
+    int k;
+
+    boot_w();
+    assert(ta(&r)); ok_is(&r, "Ta", 1);
+    for (k = 0; k < TK_STEPS; k++) {
+        if (remote) { assert(tk(s_tk_keys[k], &r)); ok_is(&r, "Tk", 1); }
+        else        { key(s_tk_keys[k]); }
+        out[k] = tx();
+        if (k == TK_SAVE_STEP) {                        /* 확정: FND 도 SAVE(본체 키와 같은 표시) */
+            assert(tx_is(&out[k], "SAVE "));
+            ticks(110);                                 /* SAVE 1 s 뒤 */
+        }
+        else if (tune_state() == TUNE_WAIT) {           /* 메뉴·입력 칸: FND = tune_text() */
+            char t[5];
+            uint16_t dot = tune_text(t);
+            assert(memcmp(out[k].c, t, 5) == 0 && out[k].dot == dot && out[k].flick == tune_flick());
+        }
+    }
+    *drs = param_get(P_SPEED_HIGH);
+}
+
+static void test_tk(void)
+{
+    fnd_t a[TK_STEPS], b[TK_STEPS];
+    int16_t drs_a, drs_b, drs0;
+    int k;
+
+    boot_w();
+    drs0 = param_get(P_SPEED_HIGH);
+    tk_run(0, a, &drs_a);
+    tk_run(1, b, &drs_b);
+    for (k = 0; k < TK_STEPS; k++) {
+        assert(memcmp(a[k].c, b[k].c, 5) == 0 && a[k].dot == b[k].dot && a[k].flick == b[k].flick
+               && a[k].state == b[k].state && a[k].menu == b[k].menu);
+    }
+    assert(drs_a == drs_b && drs_b == drs0 + 1);        /* DRS 편집 확정: 같은 저장 */
+    assert(b[0].menu == 2000 && tx_is(&b[0], "T2   "));
+#if AGV_DEV_TESTS
+    assert(b[1].menu == 3000 && tx_is(&b[1], "T3   "));
+#else
+    assert(b[1].menu == 1000 && tx_is(&b[1], "T1   ")); /* 현장 이미지: t3 없음 */
+#endif
+    assert(b[4].menu == 1010);
+    assert(b[5].flick == 0x10u);                        /* 고치는 자리 1 */
+    assert(b[7].flick == 0x08u);                        /* SHIFT: 자리 2 */
+    assert(b[9].menu == 1010 && b[9].flick == 0u);      /* RESET: 고침 취소 */
+    assert(b[15].menu == 2000 && b[16].menu == 2010 && tx_is(&b[16], "T21CH") && b[16].dot == 2u);
+    printf("  TK = FND keys ok\n");
+}
+
+/* 끊김(FT-41): 'M' 없이 2 s → 키 입력 해제, 주행 중이면 STOP 스위치. TX 폴링이면 유지. START = 본체 START 길 */
+static void test_tk_link(void)
+{
+    reply_t r;
+    int k;
+
+    boot_w();
+    assert(ta(&r)); ok_is(&r, "Ta", 1);
+    for (k = 0; k < 30; k++) { ticks(19); (void)tx(); }  /* 200 ms 폴링: 6 s 지나도 유지 */
+    assert(tk(KEY_UP, &r)); ok_is(&r, "Tk", 1);
+    ticks(250);                                         /* 서 있는 차: 정지 명령 없이 키 입력만 해제 */
+    assert(D.stop_sw == 0 && tune_active());
+    assert(tk(KEY_UP, &r)); ng_is(&r, "TK", MGMT_NG_MODE);
+    (void)tx();                                         /* 표시는 계속 */
+    assert(tune_menu() == 2000);
+    assert(ta(&r)); ok_is(&r, "Ta", 1);                 /* 다시 TA: 메뉴 그대로, 키 입력 다시 */
+    assert(tune_menu() == 2000);
+    assert(tk(KEY_DOWN, &r)); ok_is(&r, "Tk", 1);
+    assert(tune_menu() == 1000);
+
+    assert(tk(MGMT_TK_START, &r)); ok_is(&r, "Tk", 1);
+    last_log('T', 'K');
+    for (k = 0; k < 5; k++) { assert(D.flag_ready == 0); tick(); }   /* 누르는 동안 */
+    tick();
+    assert(D.flag_ready == 1);                          /* 놓는 순간 start_run(본체 START 와 같다) */
+    press(RAW_STOP);
+    ticks(50);
+    assert(run_is_idle() && !run_busy());
+
+    assert(tk(KEY_UP, &r)); ok_is(&r, "Tk", 1);         /* 키 입력 시작 */
+    sys_host_mid = moving;                              /* 주행 중 */
+    for (k = 0; k < 10; k++) { ticks(19); (void)tx(); }
+    assert(D.stop_sw == 0);
+    ticks(199);
+    assert(D.stop_sw == 0);
+    tick();                                             /* 마지막 'M' 뒤 200 틱 */
+    assert(D.stop_sw == 0);
+    tick();
+    assert(D.stop_sw == 1);                             /* STOP 스위치 길(input_filter → stop_switch) */
+    sys_host_mid = 0;
+    ticks(10);
+    assert(D.stop_sw == 0);
+    assert(tk(KEY_UP, &r)); ng_is(&r, "TK", MGMT_NG_MODE);
+    printf("  TK link loss ok\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -878,6 +1067,9 @@ int main(void)
     test_sw_stop_hold();
     test_pw_burst();
     test_pw_menu();
+    test_ta();
+    test_tk();
+    test_tk_link();
     printf("test_mgmt ok\n");
     return 0;
 }

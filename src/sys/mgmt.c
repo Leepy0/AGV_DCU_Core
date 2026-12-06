@@ -1,5 +1,6 @@
-/* mgmt.c - 관리 프로토콜('M'). 읽기 ID ST PG PI PR IO, 쓰기 PW SW OF OC RB, 나머지 CMD 는 'NG' 사유 7
+/* mgmt.c - 관리 프로토콜('M'). 읽기 ID ST PG PI PR IO, 쓰기 PW SW OF OC RB, 튜닝 TA TK TX, 나머지 CMD 는 'NG' 사유 7
  * 쓰기: 범위·상태 검사만(위험값 확인은 앱 팝업, FT-34). 수락하면 log_event(LOG_MGMT_WRITE)
+ * 튜닝(FT-40·41): 본체 키 튜닝 그대로. TA = tune_arm, TK = 본체 키(ui_tune_key)·START 스위치, TX = FND 미러
  * 값의 출처는 FND 와 같다(ui.c 파라미터 화면·자동 표시). 바이트 순서: 2바이트 값은 상위 먼저 */
 #include "agv/mgmt.h"
 #include "agv/acs.h"
@@ -24,14 +25,17 @@
 #define PR_MAX 15u            /* 'PR' 한 번에 읽는 개수 */
 #define OF_HOLD_MAX 100u      /* 'OF' 유지 상한 100 ms 단위(10 s, FT-39) */
 #define RB_KEY 0xA5u          /* 'RB' 확인 값 */
+#define TK_QUIET_TICKS 200u   /* 튜닝 키 입력 끊김 2 s(FT-41) */
 
 typedef struct {
     uint16_t n;                               /* 응답 페이로드 바이트 수 */
     uint16_t pl[FRAME_MGMT_PAYLOAD_MAX];      /* 응답 페이로드 바이트 */
     uint16_t tx[FRAME_LEN_MGMT_MAX];          /* 응답 프레임 */
+    uint16_t tk;                              /* 튜닝 키 입력(TA·TK 수락 때 켬): 1 + 마지막 'M' 뒤 틱. 0 = 없음 */
 } mgmt_buf_t;
 
-/* .ebss(RAML1) 여유가 적어 RAMM1(cmd 의 mgmt_ram)에 둔다. 처리마다 다시 채우므로 초기화가 필요 없다 */
+/* .ebss(RAML1) 여유가 적어 RAMM1(cmd 의 mgmt_ram)에 둔다. 처리마다 다시 채우므로 초기화가 필요 없다(tk 는 튜닝 아니면 mgmt_poll 이 지운다).
+ * 같은 절에 변수를 따로 두면 64 워드 쪽 경계 맞춤으로 빈자리가 생긴다: 구조체 안에 둔다 */
 #ifdef __TMS320C2000__
 #pragma DATA_SECTION(s_mg, "mgmt_ram")
 #endif
@@ -262,6 +266,57 @@ static uint16_t do_rb(uint16_t key)
     return 0;
 }
 
+/* ---- 튜닝 ---- */
+
+/* 정지·대기(FT-41)·자동 모드(튜닝 표시·키 자리)·출력 시험 아님. 튜닝 중이면 다시 켜지 않고 키 입력만 */
+static uint16_t do_ta(void)
+{
+    uint16_t ng = tune_active() ? link_ng() : idle_ng();
+
+    if ((ng == 0u) && ((D.ui_mode != UI_AUTO) || (io_force_mask() != 0u))) { ng = MGMT_NG_MODE; }
+    if (ng != 0u) { return ng; }
+    if (!tune_active()) {
+        tune_arm();
+        logw('T', 'A', 0);
+    }
+    s_mg.tk = 1;
+    put8(0);
+    return 0;
+}
+
+/* 키 하나(KEY_*) = 본체 키, START = 본체 START 스위치. 끊김 뒤에는 TA 부터 */
+static uint16_t do_tk(uint16_t key)
+{
+    uint16_t ng = link_ng();
+
+    if ((key != MGMT_TK_START) && ((key == 0u) || (key > KEY_DOWN) || ((key & (key - 1u)) != 0u))) { return MGMT_NG_ARG; }
+    if (ng != 0u) { return ng; }
+    if (!tune_active() || (s_mg.tk == 0u)) { return MGMT_NG_MODE; }
+    if (key == MGMT_TK_START) {
+        run_remote_switch(RUN_SW_START);
+        logw('T', 'K', (int16_t)key);              /* 주행 시작만 남긴다(편집 키는 많다) */
+    }
+    else { (void)ui_tune_key(key); }
+    put8(0);
+    return 0;
+}
+
+/* 글자 5 · 점 비트 · 깜박임 비트 · tune_state · tune_menu 2 */
+static uint16_t do_tx(void)
+{
+    char c[5];
+    uint16_t i, flick, dot;
+
+    if (!tune_active()) { return MGMT_NG_MODE; }
+    dot = ui_fnd_text(c, &flick);
+    for (i = 0; i < 5u; i++) { put8((uint16_t)c[i]); }
+    put8(dot);
+    put8(flick);
+    put8(tune_state());
+    put16((int16_t)tune_menu());
+    return 0;
+}
+
 void mgmt_handle(const uint16_t *f, uint16_t len)
 {
     uint16_t c0 = f[6], c1 = f[7], n = (uint16_t)((len - FRAME_LEN_MGMT_MIN) / 2u), ng;
@@ -278,6 +333,9 @@ void mgmt_handle(const uint16_t *f, uint16_t len)
     else if ((c0 == 'O') && (c1 == 'F') && (n == 3u)) { ng = do_of(arg(f, 0), arg(f, 1), arg(f, 2)); }
     else if ((c0 == 'O') && (c1 == 'C') && (n == 1u)) { ng = do_oc(arg(f, 0)); }
     else if ((c0 == 'R') && (c1 == 'B') && (n == 1u)) { ng = do_rb(arg(f, 0)); }
+    else if ((c0 == 'T') && (c1 == 'A') && (n == 0u)) { ng = do_ta(); }
+    else if ((c0 == 'T') && (c1 == 'K') && (n == 1u)) { ng = do_tk(arg(f, 0)); }
+    else if ((c0 == 'T') && (c1 == 'X') && (n == 0u)) { ng = do_tx(); }
     else { ng = MGMT_NG_ARG; }                      /* 모르는 CMD·페이로드 길이 틀림 */
 
     if (ng != 0u) {
@@ -300,8 +358,14 @@ void mgmt_poll(void)
     uint16_t n;
     const uint16_t *m = frame_mgmt(&n);
 
+    if (!tune_active()) { s_mg.tk = 0; }
     if (m != 0) {
+        if (s_mg.tk != 0u) { s_mg.tk = 1; }
         mgmt_handle(m, n);
         frame_mgmt_release();
+    }
+    else if ((s_mg.tk != 0u) && (++s_mg.tk > TK_QUIET_TICKS)) {   /* 끊김(FT-41): 키 입력 해제, 주행 중이면 STOP 스위치 길 */
+        s_mg.tk = 0;
+        if (run_busy()) { run_remote_switch(RUN_SW_STOP); }
     }
 }

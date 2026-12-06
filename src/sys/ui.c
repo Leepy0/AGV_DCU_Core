@@ -209,6 +209,20 @@ static uint16_t any_error(void)
     return (D.system_err != 0) || (D.stop_err != 0) || (D.action_err != 0);
 }
 
+/* 관리 'TX': FND 미러. 깜박임은 ui_isr 규칙 그대로(튜닝 중은 자동 모드: 고치는 자리, 아니면 오류 때 전체) */
+uint16_t ui_fnd_text(char *c, uint16_t *flick)
+{
+    uint16_t i, d;
+
+    for (i = 0; i < DISP_DIGITS; i++) {
+        d = s_ui.digit[i];
+        c[i] = (d <= 9u) ? (char)('0' + d) : (d == SEG_DOT) ? '.' : ((d >= 11u) && (d <= 36u)) ? (char)('A' + (d - 11u))
+             : (d == DIGIT_MINUS) ? '-' : (d == DIGIT_UNDER) ? '_' : ' ';
+    }
+    *flick = (tune_flick() != 0u) ? s_ui.flick : (any_error() ? 0x1Fu : 0u);
+    return s_ui.dot;
+}
+
 static void blink_step(void)
 {
     uint16_t blink = (D.ui_mode == UI_PARAM) || (D.ui_mode == UI_IO_OUT) || (tune_flick() != 0u)
@@ -591,6 +605,14 @@ static void test_key(void)
     }
 }
 
+/* 튜닝 키: 본체 키(key_process)와 관리 'TK' 가 같이 쓴다. 2 = 저장함 */
+int ui_tune_key(uint16_t key)
+{
+    int r = tune_key(key);
+    if (r == 2) { s_ui.msg_save = 1; }
+    return r;
+}
+
 static void key_process(void)
 {
     if (s_ui.long_cnt > KEY_LONG) {
@@ -623,9 +645,8 @@ static void key_process(void)
         }
     }
     if (tune_active()) {
-        int r = tune_key(s_ui.data);
+        int r = ui_tune_key(s_ui.data);
         if (r != 0) {
-            if (r == 2) { s_ui.msg_save = 1; }
             s_ui.data_old = s_ui.data;
             s_ui.long_press = 0;
             return;
