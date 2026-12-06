@@ -42,6 +42,7 @@ uint32_t io_out_mask(void);                        /* 출력 ID 0~31 래치 */
 void     io_out_masks(uint32_t set, uint32_t clr); /* clr 먼저, 그다음 set */
 /* 출력 시험(관리 'OF'·'OC', FT-39). io_write 에서 논리 출력을 덮어쓴다. 논리 값(io_out_mask)은 그대로라 해제 = 논리 값 복귀
  * 대상: 출력 ID 0~24 · 멜로디(IO_FORCE_SOUND, 마스크 b31). 앰프 출력 제외. 유지 시간 지나면 그 출력만 해제
+ * 관리 'OF' 는 핀 있는 것만 받는다(mgmt.c). 램프 복제(P_LAMP_EXT_USE) 대상 확장 출력은 복제 값이 강제 값을 덮는다
  * STOP 스위치(관리 SW 2 포함)·비상정지는 전부 해제(run.c) */
 #define IO_FORCE_SOUND 0x40u
 #define IO_FORCE_ALL   0xFFu       /* io_force_clear: 전부 */

@@ -14,6 +14,7 @@
 #include "agv/steerlog.h"
 #include "agv/stop.h"
 #include "agv/storage.h"
+#include "agv/sys.h"
 #include "agv/tagact.h"
 #include "agv/tune.h"
 #include "agv/ui.h"
@@ -127,8 +128,10 @@ void     run_reset_request(void)    { s_run.reset_req = 1; }
 int      run_busy(void)
 {
     return D.flag_ready || D.flag_run || D.flag_turn || D.flag_stopping || (D.vin_out != 0) || seq_is_active()
-        || (run_wait_left() >= 0) || s_run.auto_start || ((D.ui_mode == UI_AUTO) && !s_run.idle);
+        || (run_wait_left() >= 0) || s_run.auto_start || ((D.ui_mode == UI_AUTO) && !s_run.idle) || sys_reboot_pending();
 }
+/* 출력 시험(FT-39)·'RB' 예약 중: 출발·조그 금지 */
+static int16_t start_blocked(void) { return (int16_t)((io_force_mask() != 0u) || sys_reboot_pending()); }
 void     run_remote_switch(uint16_t which)
 {
     if (which == RUN_SW_RESET) { s_run.reset_req = 1; return; }
@@ -516,6 +519,9 @@ static void auto_run(void)
             run_relay((int16_t)(s_run.dir_change != 1), 1);
             s_run.dir_change = 0;
         }
+        else if (start_blocked()) {         /* 회전·이동·대기·시퀀스는 해제 뒤 이어 간다. 서 있음 = 대기(OF 이어 가기) */
+            s_run.idle = 1;
+        }
         else if (D.turn_motion != 0) {
             s_run.seq_go = (int16_t)seq_is_active();
             if (D.turn_pulses > 0) {
@@ -643,7 +649,7 @@ static void input_filter(void)
         s_run.start_hold = 0;
     }
 
-    if (io_force_mask() != 0u) {        /* 출력 시험 중 시작 금지(FT-39): 받은 출발은 버린다 */
+    if (start_blocked()) {              /* 출력 시험·재부팅 예약 중 시작 금지(FT-39): 받은 출발은 버린다 */
         start_edge = 0;
         D.run_restart = 0;
     }
@@ -673,7 +679,7 @@ static void input_filter(void)
         io_force_clear(IO_FORCE_ALL);
     }
     bumper_check();
-    stop_hold_check(stop_on);
+    stop_hold_check((int16_t)io_in(IN_STOP_SW));   /* 길게 누름은 본체 STOP 만: 원격 SW 2 반복은 큐를 지우지 않는다 */
     manual_forback(start_edge);
 }
 
@@ -753,7 +759,7 @@ static void jog_curve(int16_t *add, int16_t *other, int16_t *key, int16_t dir)
 
 static void jog_step(void)
 {
-    uint16_t bits = (io_force_mask() != 0u) ? 0u : io_jog_bits();   /* 출력 시험 중 = 키 없음(FT-39) */
+    uint16_t bits = start_blocked() ? 0u : io_jog_bits();   /* 출력 시험·재부팅 예약 중 = 키 없음(FT-39) */
 
     D.jog_bits = (int16_t)bits;
     if ((bits == 0xFu) || (bits == 0u) || D.jog_stopping) {

@@ -11,11 +11,13 @@
 #include "agv/log.h"
 #include "agv/mgmt.h"
 #include "agv/param.h"
+#include "agv/remote.h"
 #include "agv/run.h"
 #include "agv/seq.h"
 #include "agv/site.h"
 #include "agv/storage.h"
 #include "agv/sys.h"
+#include "agv/tune.h"
 #include "agv/ui.h"
 #include "agv/version.h"
 #include "hal_host.h"
@@ -37,9 +39,12 @@ static void tick(void)
 }
 static void ticks(int n) { while (n-- > 0) { tick(); } }
 
+static uint16_t s_ext_jumper;   /* 1 = 확장 보드 점퍼(입력 B b3) */
+
 static void boot(void)
 {
     host_reset();
+    if (s_ext_jumper) { host.bus_in[BUS_IN_B] |= 0x08u; }
     memset(&D, 0, sizeof(D));
     sys_boot();
     if (param_get(P_AGV_ID) != AGV_ID) {
@@ -406,10 +411,12 @@ static void key_jog(void)  { key(KEY_MODE); assert(D.ui_mode == UI_JOG); }
 static void key_auto(void) { key(KEY_MODE); key(KEY_MODE); assert(D.ui_mode == UI_AUTO); }
 static void jog_keys(uint16_t bits) { host.bus_in[BUS_IN_B] = (uint16_t)((host.bus_in[BUS_IN_B] & 0x0Fu) | (bits << 4)); }
 
-/* 쓰기 시험용 부팅: 링크 WiFi, 저전압 없음 */
+/* 쓰기 시험용 부팅: 링크 WiFi, 저전압 없음, 확장 보드 있음 */
 static void boot_w(void)
 {
+    s_ext_jumper = 1;
     boot();
+    s_ext_jumper = 0;
     host.adc = 3000u << 4;
     ticks(10);
     (void)param_set_ram(P_COMM_LINK, 1);
@@ -615,6 +622,9 @@ static void test_of(void)
 
     assert(of(32, 1, 10, &r)); ng_is(&r, "OF", MGMT_NG_ARG);     /* 앰프 */
     assert(of(25, 1, 10, &r)); ng_is(&r, "OF", MGMT_NG_ARG);
+    assert(of(OUT_BRAKE_1, 1, 10, &r)); ng_is(&r, "OF", MGMT_NG_ARG);   /* 핀 없음(ioport.h) */
+    assert(of(OUT_BRAKE_2, 1, 10, &r)); ng_is(&r, "OF", MGMT_NG_ARG);
+    assert(io_force_field() == 0u);
     assert(of(OUT_EXT_1, 2, 10, &r)); ng_is(&r, "OF", MGMT_NG_ARG);
     assert(of(OUT_EXT_1, 1, 0, &r)); ng_is(&r, "OF", MGMT_NG_ARG);
     assert(of(OUT_EXT_1, 1, 101, &r)); ng_is(&r, "OF", MGMT_NG_ARG);
@@ -634,6 +644,19 @@ static void test_of(void)
     assert(one("SW", 2, &r)); ok_is(&r, "Sw", 1);
     tick();
     assert(io_force_field() == 0u);
+
+    boot();                                             /* 확장 보드 없음: 확장 출력 0~15 대상 아님 */
+    host.adc = 3000u << 4;
+    ticks(10);
+    (void)param_set_ram(P_COMM_LINK, 1);
+    D.system_err = D.stop_err = 0;
+    ticks(2);
+    assert(!io_test_ext_board());
+    assert(of(OUT_EXT_1, 1, 10, &r)); ng_is(&r, "OF", MGMT_NG_ARG);
+    assert(of(OUT_EXT_16, 1, 10, &r)); ng_is(&r, "OF", MGMT_NG_ARG);
+    assert(of(OUT_LAMP_Y, 1, 10, &r)); ok_is(&r, "Of", 1);
+    assert(of(OUT_BUZZER, 1, 10, &r)); ok_is(&r, "Of", 1);
+    assert(io_force_field() == ((1UL << OUT_LAMP_Y) | (1UL << OUT_BUZZER)));
     printf("  OF · OC ok\n");
 }
 
@@ -667,6 +690,174 @@ static void test_rb(void)
     printf("  RB ok\n");
 }
 
+static uint16_t hexc(uint16_t v) { return (uint16_t)((v < 10u) ? ('0' + v) : ('A' + v - 10u)); }
+
+/* 'J' 요청 하나(sub E·D) 보내고 한 틱 */
+static void j(char sub, int l, int r)
+{
+    static char msg = '0';
+    char b[48];
+    uint16_t f[20], crc;
+    int i;
+
+    msg = (char)((msg == '9') ? 'A' : ((msg == 'F') || (msg == '0')) ? '1' : (msg + 1));
+    if (sub == 'D') { sprintf(b, "J0%c%02dD%c%03d%c%03d0", msg, AGV_ID, (l < 0) ? '-' : '+', (l < 0) ? -l : l, (r < 0) ? '-' : '+', (r < 0) ? -r : r); }
+    else            { sprintf(b, "J0%c%02d%c000000000", msg, AGV_ID, sub); }
+    f[0] = FRAME_STX;
+    for (i = 0; i < 15; i++) { f[1 + i] = (uint16_t)b[i]; }
+    crc = frame_crc8(&f[1], 15);
+    f[16] = hexc((uint16_t)(crc >> 4));
+    f[17] = hexc((uint16_t)(crc & 15u));
+    f[18] = frame_checksum(&f[1], 17);
+    f[19] = FRAME_ETX;
+    for (i = 0; i < 20; i++) { sys_scia_rx(f[i]); }
+    tick();
+}
+
+/* RB 수락 조건 = run_busy(출발 준비·대기 포함). 예약 뒤 출발·원격 진입·원격 주행·조그·ACS 출발 금지 */
+static void test_rb_hold(void)
+{
+    reply_t r;
+    int k;
+
+    boot_w();
+    press(RAW_START);                                   /* 출발 준비(아직 안 움직임): 거부 */
+    assert(D.flag_ready == 1 && D.vin_out == 0);
+    assert(one("RB", 0xA5, &r)); ng_is(&r, "RB", MGMT_NG_RUNNING);
+    press(RAW_STOP);
+    ticks(50);
+    assert(run_is_idle() && !run_busy());
+
+    assert(one("RB", 0xA5, &r)); ok_is(&r, "Rb", 1);
+    assert(run_busy());
+    assert(one("RB", 0xA5, &r)); ok_is(&r, "Rb", 1);    /* 다시 RB: 같은 예약(응답 잃은 재전송) */
+    assert(one("SW", 1, &r)); ng_is(&r, "SW", MGMT_NG_RUNNING);
+    assert(pw(P_SPEED_HIGH, 40, &r)); ng_is(&r, "PW", MGMT_NG_RUNNING);
+    press(RAW_START);                                   /* 본체 START */
+    ticks(3);
+    assert(D.flag_ready == 0);
+    D.run_restart = 1;                                  /* ACS 출발 */
+    ticks(2);
+    assert(D.flag_ready == 0 && D.run_restart == 0);
+    j('E', 0, 0);
+    assert(!remote_active());
+    key_jog();                                          /* 본체 조그 키 */
+    jog_keys(0xEu);
+    ticks(10);
+    assert(D.vin_out == 0);
+    jog_keys(0xFu);
+
+    boot_w();                                           /* 원격 정지 중 RB: 원격 주행 지령 무시 */
+    j('E', 0, 0);
+    assert(remote_active());
+    assert(one("RB", 0xA5, &r)); ok_is(&r, "Rb", 1);
+    for (k = 0; k < 10; k++) { j('D', 100, 100); }
+    assert(D.remote_rpm[0] == 0 && D.remote_rpm[1] == 0 && D.vin_out == 0);
+
+    boot_w();                                           /* 튜닝 중: 서 있으면 허용(끝 = 재부팅, FT-41) */
+    tune_arm();
+    ticks(2);
+    assert(tune_active());
+    assert(one("RB", 0xA5, &r)); ok_is(&r, "Rb", 1);
+    printf("  RB hold ok\n");
+}
+
+/* 수동 모드 PW TFB(방향 자리 0) → 전진 릴레이 KEEP. 자동 대기 없이 RB 해도 EEPROM 에 남는다 */
+static void test_rb_keep(void)
+{
+    reply_t r;
+
+    boot_w();
+    run_relay(1, 1);                                    /* 자동 대기: keep_sync 가 후진을 저장 */
+    flush_ee();
+    ticks(2);
+    flush_ee();
+    assert(host.ee[KEEP_BACKWARD] == 1u);
+    key_jog();
+    assert(pw(P_TURN_FORBACK, 10, &r)); ok_is(&r, "Pw", 3);
+    assert(D.backward == 0 && P.forback_mode == 0);
+    assert(one("RB", 0xA5, &r)); ok_is(&r, "Rb", 1);
+    flush_ee();
+    assert(host.ee[KEEP_BACKWARD] == 0u);               /* 재부팅 뒤 run_boot_restore 가 전진 */
+    printf("  RB keep ok\n");
+}
+
+/* 출력 시험 중 자동 대기의 회전·이동 출발 보류(FT-39). 해제 뒤 이어 간다 */
+static void test_of_hold(void)
+{
+    reply_t r;
+
+    boot_w();
+    assert(of(OUT_LAMP_Y, 1, 100, &r)); ok_is(&r, "Of", 1);
+    D.turn_motion = 1;                                  /* 태그 회전 예약 */
+    D.turn_pulses = 100;
+    ticks(3);
+    assert(D.flag_turn == 0 && D.control != RUN_TURN && D.vin_out == 0);
+    assert(of(OUT_LAMP_Y, 1, 100, &r)); ok_is(&r, "Of", 1);   /* 시험 이어 가기 */
+    assert(one("OC", IO_FORCE_ALL, &r)); ok_is(&r, "Oc", 1);
+    ticks(2);
+    assert(D.flag_turn == 1 && D.control == RUN_TURN);
+
+    boot_w();
+    assert(of(OUT_LAMP_Y, 1, 100, &r)); ok_is(&r, "Of", 1);
+    D.move_on = 1;                                      /* 시퀀스 이동 */
+    D.move_pulses = 100;
+    ticks(3);
+    assert(D.flag_ready == 0 && D.flag_run == 0);
+    printf("  OF hold ok\n");
+}
+
+/* 원격 SW 2 연속(정지 버튼 반복)은 STOP 길게 누름(스테이션 큐 지움)이 아니다. 본체 STOP 3 s 는 그대로 */
+static void test_sw_stop_hold(void)
+{
+    reply_t r;
+    int k;
+
+    boot_w();
+    acs_station_set(0, 12, 1);
+    for (k = 0; k < 90; k++) { assert(one("SW", 2, &r)); ok_is(&r, "Sw", 1); ticks(3); }   /* 40 ms 간격 3.6 s */
+    assert(acs_station_get(0) == 12);
+    raw_a(RAW_STOP, 0);
+    ticks(310);
+    raw_a(0, RAW_STOP);
+    ticks(2);
+    assert(acs_station_count() == 0u);
+    printf("  SW stop hold ok\n");
+}
+
+/* 틱마다 PW 연속: 쓰는 중 같은 칸(체크섬)이 바뀌어도 저장 실패 아님 */
+static void test_pw_burst(void)
+{
+    reply_t r;
+    int k;
+
+    boot_w();
+    for (k = 0; k < 8; k++) { assert(pw(P_SPEED_HIGH, (int16_t)(40 + (k & 1)), &r)); ok_is(&r, "Pw", 3); }
+    flush_ee();
+    assert(D.stop_err == 0);
+    assert(host.ee[P_SPEED_HIGH] == 41u);
+    assert(pw(P_SPEED_HIGH, 42, &r)); ok_is(&r, "Pw", 3);
+    printf("  PW burst ok\n");
+}
+
+/* PW 대상 = FND 메뉴에 있는 번호. 메뉴 제외 8개는 거부. ID_ 응답 호기 자리 = 새 호기 */
+static void test_pw_menu(void)
+{
+    static const uint16_t off[8] = { P_STATION_NO, P_BRANCH_MODE, P_TAG_DIGITS, P_SWITCH_START_NUM, P_TAG_TYPE,
+                                     P_GUIDE_CURVE_DETECT, P_CROSS_MODE, P_OPT_FLAGS };
+    reply_t r;
+    int k;
+
+    boot_w();
+    for (k = 0; k < 8; k++) {
+        int16_t v = param_get(off[k]);
+        assert(pw(off[k], v, &r)); ng_is(&r, "PW", MGMT_NG_ARG);
+    }
+    assert(pw(P_AGV_ID, 8, &r)); ok_is(&r, "Pw", 3);
+    assert(strcmp(r.agv, "08") == 0);
+    printf("  PW menu ok\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -681,6 +872,12 @@ int main(void)
     test_sw();
     test_of();
     test_rb();
+    test_rb_hold();
+    test_rb_keep();
+    test_of_hold();
+    test_sw_stop_hold();
+    test_pw_burst();
+    test_pw_menu();
     printf("test_mgmt ok\n");
     return 0;
 }

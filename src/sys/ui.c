@@ -372,10 +372,20 @@ uint16_t ui_menu_group(uint16_t group, uint16_t hidden, uint16_t *out, uint16_t 
 
 int16_t ui_param_value(uint16_t idx) { return para_value((int16_t)idx); }
 void    ui_param_limits(uint16_t idx, int16_t *low, int16_t *up) { para_limits((int16_t)idx, low, up); }
+/* FND 메뉴(숨김 포함)에 있는 번호만. 메뉴 제외(ST·BRM·TAG·SSN·TTY·GSR·LUS·OPT)는 관리 'PW' 도 못 쓴다 */
+static int16_t in_menu(uint16_t idx)
+{
+    int16_t m;
+    for (m = 0; m < MENU_COUNT; m++) {
+        if (s_menu[m] == idx) { return 1; }
+    }
+    return 0;
+}
+
 int16_t ui_param_editable(uint16_t idx)
 {
-    return (idx <= PARA_EDIT_LAST) || ((idx >= P_GUIDE_DIST_MM) && (idx < P_COUNT))
-        || ((idx >= UI_PARA_LAMP_FIRST) && (idx <= UI_PARA_LAMP_LAST));
+    return in_menu(idx) && ((idx <= PARA_EDIT_LAST) || ((idx >= P_GUIDE_DIST_MM) && (idx < P_COUNT))
+        || ((idx >= UI_PARA_LAMP_FIRST) && (idx <= UI_PARA_LAMP_LAST)));
 }
 
 /* 목록에서 위아래. 묶음 안에서 돈다. 묶음 첫 칸은 늘 보인다 */

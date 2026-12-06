@@ -65,8 +65,8 @@ static void finish_write(void)
 {
     hal_ee_write_end();
     s_state = ST_IDLE;
-    if (hal_ee_read(s_addr) == s_val[s_addr]) {
-        s_try = 0;
+    if ((hal_ee_read(s_addr) == s_val[s_addr]) || (s_dirty[s_addr >> 4] & (1u << (s_addr & 15u)))) {
+        s_try = 0;                      /* 쓰는 중 새 값이 왔다: 다음 쓰기가 새 값으로 검증한다 */
     }
     else if (++s_try >= STORAGE_RETRY) {
         /* 다시 쓰지 않는다. 틀린 칸을 붙들고 다른 저장을 막지 않게 한다 */

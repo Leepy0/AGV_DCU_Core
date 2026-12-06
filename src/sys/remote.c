@@ -8,6 +8,7 @@
 #include "agv/param.h"
 #include "agv/run.h"
 #include "agv/seq.h"
+#include "agv/sys.h"
 #include "agv/tagact.h"
 #include "agv/tune.h"
 
@@ -204,7 +205,7 @@ void remote_tick(void)
     if (!s_rm.on) { return; }
     if (s_rm.idle < REMOTE_IDLE_TICKS) { s_rm.idle++; }
     if ((s_rm.idle >= REMOTE_IDLE_TICKS) || D.stop_sw) { s_rm.exit = 1; }   /* 무통신(FT-26)·STOP: 서고 종료 */
-    if (s_rm.exit || D.estop || D.stop_sw || (D.system_err != 0) || (D.stop_err != 0)) { halt(); }
+    if (s_rm.exit || D.estop || D.stop_sw || (D.system_err != 0) || (D.stop_err != 0) || sys_reboot_pending()) { halt(); }
     if (s_rm.dead > 0) { s_rm.dead--; }
     else               { halt(); }                  /* 데드맨: 목표 0, 해제 취소(FT-07·27) */
     if (s_rm.rel > 0)  { s_rm.rel--; }              /* 첫 수락부터(FT-28) */

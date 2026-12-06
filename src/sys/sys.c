@@ -49,6 +49,7 @@ static uint16_t s_phase, s_scans, s_power_on, s_alive, s_overrun, s_io_test;
 static uint16_t s_reboot;       /* 남은 틱 + 1. 0 = 없음 */
 
 void sys_reboot(void) { if (s_reboot == 0u) { s_reboot = REBOOT_TICKS + 1u; } }
+int  sys_reboot_pending(void) { return s_reboot != 0u; }
 
 #ifdef AGV_HOST_BUILD
 void (*sys_host_mid)(void);

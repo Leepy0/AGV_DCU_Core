@@ -190,10 +190,10 @@ static uint16_t do_pw(uint16_t idx, int16_t v)
         return MGMT_NG_LIMIT;                       /* 자리별 한계: FND 자릿수 밖(param_set 은 위 자리를 안 본다) */
     }
     if (ui_param_store(idx, v) != 0) { return MGMT_NG_LIMIT; }
-    if ((idx >= UI_PARA_LAMP_FIRST) && (idx <= UI_PARA_LAMP_LAST)) {   /* KEEP 바로 저장: 자동 대기 전 'RB' 대비 */
+    if ((idx >= UI_PARA_LAMP_FIRST) && (idx <= UI_PARA_LAMP_LAST)) {
         keep_set((uint16_t)(KEEP_LAMP_EXT0 + idx - UI_PARA_LAMP_FIRST), v);
-        keep_flush_if_changed();
     }
+    keep_flush_if_changed();                        /* KEEP(램프·TFB 릴레이) 바로 저장: 수동 모드·자동 대기 전 'RB'·전원 끔 대비 */
     logw('P', 'W', (int16_t)idx);
     put8(0);
     put16(ui_param_value(idx));
@@ -225,7 +225,10 @@ static uint16_t do_of(uint16_t id, uint16_t on, uint16_t hold)
 {
     uint16_t ng;
 
-    if ((on > 1u) || (hold == 0u) || (hold > OF_HOLD_MAX) || ((id > OUT_BRAKE_2) && (id != IO_FORCE_SOUND))) { return MGMT_NG_ARG; }
+    if ((on > 1u) || (hold == 0u) || (hold > OF_HOLD_MAX) || ((id > OUT_BUZZER) && (id != IO_FORCE_SOUND))
+        || ((id <= OUT_EXT_16) && !io_test_ext_board())) {
+        return MGMT_NG_ARG;                         /* 핀 있는 출력만: BRAKE 23·24 없음, 확장 0~15 는 보드 있을 때 */
+    }
     ng = idle_ng();
     if (ng != 0u) { return ng; }
     (void)io_force(id, on, (uint16_t)(hold * 100u));
@@ -244,14 +247,15 @@ static uint16_t do_oc(uint16_t id)
     return 0;
 }
 
-/* 서 있으면 오류·튜닝 중에도(튜닝 종료 = 재부팅, FT-41) */
+/* 정지·대기(run_busy 아님)면 오류 중에도. 튜닝 중은 서 있으면(튜닝 종료 = 재부팅, FT-41). 예약 중 다시 받으면 같은 예약 */
 static uint16_t do_rb(uint16_t key)
 {
     uint16_t ng = link_ng();
 
     if (key != RB_KEY) { return MGMT_NG_ARG; }
     if (ng != 0u) { return ng; }
-    if (moving()) { return MGMT_NG_RUNNING; }
+    if (!sys_reboot_pending() && (tune_active() ? moving() : run_busy())) { return MGMT_NG_RUNNING; }
+    keep_flush_if_changed();                        /* 수동 모드 등 자동 대기 밖 KEEP 변경(릴레이)도 남긴다 */
     sys_reboot();
     logw('R', 'B', 0);
     put8(0);
