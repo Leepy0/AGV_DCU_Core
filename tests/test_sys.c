@@ -3,6 +3,7 @@
 #include "agv/steer.h"
 #include "agv/wtest.h"
 #include <assert.h>
+#include <math.h>
 #include <signal.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -4036,6 +4037,22 @@ static void cl_drive(float r_mm, float len, int turn_mid)
     D.flag_turn = 0;
 }
 
+/* 곡선 기록기 sin·cos(libm 대신 접기 + 다항식): 넓은 각에서 double 기준 오차 상한 */
+static void test_curvelog_sincos(void)
+{
+    double e = 0.0, emax = 0.0, a;
+    float c, s;
+    for (a = -60.0; a <= 60.0; a += 0.0007) {
+        curvelog_sincos((float)a, &c, &s);
+        e = fabs((double)c - cos((double)(float)a));
+        if (e > emax) { emax = e; }
+        e = fabs((double)s - sin((double)(float)a));
+        if (e > emax) { emax = e; }
+    }
+    printf("  곡선 기록기 sin·cos 최대 오차 %.2e (|각| <= 60 rad)\n", emax);
+    assert(emax < 1e-6);
+}
+
 static void test_curvelog(void)
 {
     const float rb = 968.246f;          /* sqrt(1000² - 250²): 센서 점이 반경 1000 원 위 */
@@ -5679,6 +5696,7 @@ int main(void)
     test_tune_gr();
 #endif
     test_guide_h_only();
+    test_curvelog_sincos();
     test_curvelog();
 #if AGV_DEV_TESTS
     test_steerlog();

@@ -70,5 +70,6 @@ void curvelog_reset(void);                  /* 전원 투입: 전부 비우고 �
 void curvelog_next_group(void);             /* 다음 묶음으로 넘어가 비운다 */
 void curvelog_feed(const curvelog_in_t *in);
 void curvelog_tick(void);                   /* 10 ms. 주행 상태를 읽어 curvelog_feed 를 부른다 */
+void curvelog_sincos(float a, float *c, float *s);   /* cos·sin(a). libm 대신 쓰는 접기 + 다항식, 오차 1e-6 미만(시험이 본다) */
 
 #endif /* AGV_CURVELOG_H */

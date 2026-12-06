@@ -16,8 +16,6 @@
 #define P param_dv
 
 float sqrtf(float x);
-float sinf(float x);
-float cosf(float x);
 
 #define CURVE_K_ON_PER_M   (1.0f / 8.0f)  /* 곡선 문턱: 차체 곡률 |dθ/ds| 가 이보다 크면 곡선(반경 8 m) */
 #define CURVE_WIN_MM       200.0f         /* 곡률 창: 마지막 0.2 m 평균 */
@@ -130,6 +128,27 @@ void curvelog_next_group(void)
 }
 
 static float absf(float v) { return (v < 0.0f) ? -v : v; }
+
+/* sin(x), |x| <= π/2: 테일러 11차(절단 오차 6e-8 미만) */
+static float sin_half(float x)
+{
+    float x2 = x * x;
+    return x * (1.0f + x2 * (-1.0f / 6.0f + x2 * (1.0f / 120.0f + x2 * (-1.0f / 5040.0f + x2 * (1.0f / 362880.0f + x2 * (-1.0f / 39916800.0f))))));
+}
+
+/* libm sinf·cosf 대신(큰 각 줄이기 k_rem_pio2 가 FLASH 를 많이 먹는다). 각을 -π~π 로 접고 반쪽 다항식 하나로 낸다 */
+void curvelog_sincos(float a, float *c, float *s)
+{
+    const float pi = 3.14159265f, half = 1.57079633f;
+    float k = a * (1.0f / 6.28318531f);
+    float t;
+
+    k = (float)(int32_t)((k >= 0.0f) ? (k + 0.5f) : (k - 0.5f));
+    a = (a - k * 6.28125f) - k * 1.9353072e-3f;     /* 2π 를 두 조각으로: 앞 조각은 곱이 정확하다 */
+    t = (a > half) ? (pi - a) : ((a < -half) ? (-pi - a) : a);
+    *s = sin_half(t);
+    *c = sin_half(half - absf(a));
+}
 
 static int16_t clip16(float v)
 {
@@ -313,8 +332,7 @@ void curvelog_feed(const curvelog_in_t *in)
     c0 = s_cl.c;
     s0 = s_cl.sn;
     s_cl.phi += dphi;
-    s_cl.c = cosf(s_cl.phi);
-    s_cl.sn = sinf(s_cl.phi);
+    curvelog_sincos(s_cl.phi, &s_cl.c, &s_cl.sn);
     s_cl.x += ds * 0.5f * (c0 + s_cl.c);      /* 앞뒤 방향의 평균(사다리꼴) */
     s_cl.y += ds * 0.5f * (s0 + s_cl.sn);
     s_cl.s += ds;
